@@ -22,8 +22,6 @@ models/
 data/
 node_modules/
 
-# Local plaintext harness and helper keys
-
 # Logs and temp artifacts
 *.log
 launcher_out.txt
