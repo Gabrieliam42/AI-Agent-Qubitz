@@ -29,6 +29,8 @@ Thumbs.db
 Desktop.ini
 
 # Project specific
+/MCP_CAPABILITIES.md
+/mcp_capabilities.example.json
 .memory/
 MEMORY.md
 files_list.txt
