@@ -29,15 +29,17 @@ is also available in the 72 GB VRAM+ tier.
 - Uses all backend-visible compatible GPUs, `layer` split, automatic fit, `q4_0` KV cache, a 131072-token fit floor, and a 1536 MiB safety margin on each GPU. MTP's additional per-GPU reserve remains required when enabled.
 - Computes placement against the aggregate size of all shards, not the small metadata-heavy first shard alone.
 - Keeps as much of the model as safely fits in aggregate VRAM and leaves unavoidable overflow in system RAM.
-- Uses isolated llama.cpp `b10809`, the binary release associated with v0.4.0 and required for Qwen3.8 Flash Next support.
+- Uses the pinned [llama.cpp b10809 build](https://github.com/ggml-org/llama.cpp/releases/tag/b10809) with MTP off.
 
 ### Optional MTP
 
 MTP is off by default. In the GUI, enable it and select `Shared Q4` or
-`Shared Q8` to choose the matching draft-head file. The selected head and its
-compatible runtime must already be present locally; missing MTP components are
-not downloaded automatically. Switching requires the current task to be idle
-and the owned backend to be stopped cleanly.
+`Shared Q8` to choose the matching draft-head file. The head must already be
+cached. If the compatible runtime is missing, Qubitz can prepare the pinned
+Windows runtime online. A fresh [Shared MTP build](https://github.com/danielhanchen/llama.cpp/commit/6fcaa16f4b360649933a54d1f91ad40ed35c0e11) requires Git, CUDA 12.9,
+Visual Studio 2022 C++ and CMake tools, and a Windows-drive workspace under WSL.
+Qubitz does not install those tools or download the head. Offline use requires
+the complete cache. Switch only after the current task and owned backend stop.
 
 `Shared Q4` uses `mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf` and `Shared Q8`
 uses `mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf`.

@@ -21,11 +21,11 @@ memory headroom. CPU offload may be needed; paging is not a substitute for
 physical memory or a performance guarantee. The variant uses an isolated
 Qwen3.8-compatible llama.cpp runtime.
 
-MTP is off by default. When enabled in the GUI, choose `Shared Q4` or `Shared
-Q8`. The corresponding shared head and compatible runtime must already exist
-in the local cache; this variant does not download missing MTP components.
-Changing the selection takes effect only after the current task and owned
-backend have stopped cleanly.
+MTP is off by default. When enabled in the GUI, choose `Shared Q4` or `Shared Q8`.
+The shared head must already be cached; Qubitz can prepare the pinned compatible
+Windows runtime online if it is missing. Offline use requires the complete
+cache. Switch only after the current task and owned backend stop.
 
 See the [IQ4_XS guide](AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-IQ4.md)
-for the other public Qwen3.8-Flash-Next quantization.
+for the other public Qwen3.8-Flash-Next quantization and Shared MTP build
+prerequisites.
