@@ -122,6 +122,19 @@ Keep the shipped runtime package together with the encrypted policy bundle.
 
 Documentation is stored in this directory. Commands and code paths in these documents are relative to the project root, not the documentation directory. See the [variant catalog](qubitz_variants_list.md) and [context values](num_ctx_values.md).
 
+## Open Links in Your Browser
+
+With full access and online mode, ask Qubitz to open links from a supported
+text file, for example `Open all URLs from notes/links.md in a browser window`.
+Use an exact workspace-relative path (quote it if it contains spaces). This
+does not load a model. Qubitz sends up to 64 distinct HTTP or HTTPS links to
+Firefox, Chrome, Edge, or a supported default browser. If the file contains
+more links, it sends none rather than opening a partial batch.
+
+A successful handoff means Qubitz sent a launch request to the browser, not that
+tabs were observed or pages loaded. An uncertain handoff is not retried
+automatically. Check the browser before asking to resend the links.
+
 ## Review Changes and Progress
 
 When Qubitz asks whether to replace an existing named file, a standalone `yes`

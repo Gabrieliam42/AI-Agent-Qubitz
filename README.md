@@ -15,6 +15,9 @@ logs, and how to interpret verification and token-speed results.
 When you ask Qubitz to use a project's own workflow, it can look for a declared
 command and check its prerequisites before asking you to confirm it. Finding a
 workflow or seeing it exit successfully does not prove that it achieved your goal.
+For links saved in a workspace file, Qubitz can send the batch to your
+[desktop browser](documentation/README.md#open-links-in-your-browser)
+without loading a model. It reports the handoff separately from verified tabs.
 
 ## Requirements
 
