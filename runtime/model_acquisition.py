@@ -135,8 +135,14 @@ def _install_selected_model_acquisition(app):
 
             def acquire():
                 try:
+                    prepare_configured = getattr(base, "_qubitz_prepare_configured_runtime", None)
                     prepare_runtime = getattr(base, "_qubitz_ensure_selected_runtime", None)
-                    if callable(prepare_runtime):
+                    if callable(prepare_configured):
+                        report("checking", "Checking the selected variant's project-local runtime.")
+                        prepare_configured(self.config, report=report, cancel_event=self._qubitz_acquisition_closed)
+                        if self._qubitz_acquisition_closed.is_set():
+                            return
+                    elif callable(prepare_runtime):
                         report("checking", "Checking the selected model's compatible native runtime.")
                         if (_qubitz_model_download_offline()
                                 or str(getattr(self.config, "network_mode", "")).lower() == "offline"):
