@@ -9851,6 +9851,10 @@ def _sampling_profile_for_route(
         profiles = _uniform((1.00, 1.00, 0, 0.0, 1.0, 0.0))
         profiles["simple_question"] = (0.70, 1.00, 0, 0.0, 1.0, 0.0)
         profiles["brainstorming_explanation"] = profiles["simple_question"]
+    elif "xorton" in resolved_model or "xortron" in resolved_model:
+        family_name = "xorton"
+        profiles = _uniform((0.70, 1.00, 0, 0.0, 1.0, 0.0))
+
     temperature, top_p, top_k, min_p, repeat_penalty, presence_penalty = profiles[route_name]
     return (
         f"{family_name}_{route_name}",
