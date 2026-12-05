@@ -58,6 +58,7 @@
 56. `AI_Agent_Qubitz_Ripple-65B-Preview-AD-Q6_K.py`: `131072`
 57. `AI_Agent_Qubitz_SERA-32B.i1-Q5.py`: `40960`
 58. `AI_Agent_Qubitz_Tiel-Coder-35B-A3B-MTP-Q4.py`: `262144`
+59. `AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.py`: `262144`
 
 These are configured launcher defaults. The Qwen3.5 9B 12 GB variant caps context at `101376` on every GPU.
 
