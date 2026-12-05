@@ -1,6 +1,6 @@
 # Qubitz Variant Catalog
 
-This release includes **58 model launchers**.
+This release includes **59 model launchers**.
 Launch with `AI Agent Qubitz.py` or run a variant directly using the
 project's `.venv/bin/python`. Both require the project-root `runtime/`.
 
@@ -66,6 +66,7 @@ determine actual fit. Catalog settings do not establish live model performance. 
 
 ## 72 GB VRAM+
 
+- [Devstral-2-123B-Instruct-2512-IQ4_XS](AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.md)
 - [GLM-5.3-Flash-UD-IQ4_XS](AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.md)
 - [Hermes-4-70B-UD-Q4_K_XL](AI_Agent_Qubitz_Hermes-4-70B-UD-Q4_K_XL.md)
 - [Hermes-4.3-36B-Q8_0](hermes_ripple_variants.md)

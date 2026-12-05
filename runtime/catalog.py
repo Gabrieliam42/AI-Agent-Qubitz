@@ -12,6 +12,7 @@ from .source import launcher_spec
 
 VARIANT_TIERS = ("12 GB VRAM", "24 GB VRAM", "48 GB VRAM+", "72 GB VRAM+")
 _VARIANT_TIER_OVERRIDES = {
+    "AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Agents-A1-Q8_0.py": "48 GB VRAM+",
     "AI_Agent_Qubitz_Gemma-4-26B-A4B-IT-Q8_0.py": "48 GB VRAM+",
     "AI_Agent_Qubitz_Laguna-S-2.1-118B-A8B-IQ4_XS.py": "72 GB VRAM+",
