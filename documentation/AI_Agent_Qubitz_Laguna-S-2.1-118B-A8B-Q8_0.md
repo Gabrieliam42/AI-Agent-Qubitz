@@ -9,3 +9,7 @@ fit as [UD-Q4_K_XL](AI_Agent_Qubitz_Laguna-S-2.1-118B-A8B-UD-Q4_K_XL.md).
 Expect substantial RAM offload on three 24 GiB RTX 3090s. There is no paging
 fallback in the host-memory budget. Start with UD-Q4_K_XL if speed matters;
 actual placement, speed, and output quality require a live comparison.
+
+The separate [Bartowski IQ4_XS variant](AI_Agent_Qubitz_Laguna-S-2.1-118B-A8B-IQ4_XS.md)
+uses lighter weights and different context and runtime defaults. It does not
+replace this Q8_0 launcher.

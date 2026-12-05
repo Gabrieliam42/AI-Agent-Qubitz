@@ -44,7 +44,6 @@ the complete cache. Switch only after the current task and owned backend stop.
 `Shared Q4` uses `mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf` and `Shared Q8`
 uses `mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf`.
 
-
 ## Qubitz Behavior
 
 - Remains independently runnable with its own GUI, CLI, retrieval, MCP/tool, transaction, completion-verification, routing, and thermal behavior.

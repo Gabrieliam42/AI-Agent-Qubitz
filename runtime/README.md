@@ -2,9 +2,9 @@
 
 ## Runtime Layout
 
-Model launchers live in project-root `variants/`. The normal picker and `--list-variants` discover user-facing launchers without importing them. Private launchers and local comparisons are not shipped. Each launcher has a literal schema-2 `_QUBITZ_VARIANT_SPEC` containing its model-specific source sections and a validated project-root import bootstrap. Universal source is stored once in package-root `base.py.in`, `wrapper.py.in`, and their `*.shared.py.in` symbol registries. Schema 1 is not supported.
+Model launchers live in project-root `variants/`. The standard picker and `--list-variants` discover eligible installed launchers without importing them. The local picker can include comparison variants not shipped in public releases; private launchers use a separate picker. Each launcher has a literal schema-2 `_QUBITZ_VARIANT_SPEC` containing its model-specific source sections and a validated project-root import bootstrap. Universal source is stored once in package-root `base.py.in`, `wrapper.py.in`, and their `*.shared.py.in` symbol registries. Schema 1 is not supported.
 
-For the normal Tk entrypoint, keep `__init__.py`, `launcher.py`, `loader.py`, `source.py`, `symbols.py`, `paths.py`, `catalog.py`, `managed_process.py`, `policy_loader.py`, `policy_bundle.json`, both `_policy_runtime` binaries, all four source templates/registries, and the nine registry-linked modules: `conversations.py`, `execution_scope.py`, `gui_diagnostics.py`, `gui_event_delivery.py`, `gui_window.py`, `model_acquisition.py`, `mtp_controls.py`, `prohibition_scope.py`, and `variant_policy.py`. All nine registry-linked files are read while composing every public launcher, even if a particular feature is not used. `README.md` is documentation, not runtime input. Generated `__pycache__` files are not required.
+For normal use, keep the complete shipped `runtime/` tree, including both native policy binaries, the manifest, and the source templates and their registry-linked modules. Composition reads registered sources even when a particular feature is unused. The Tk path does not load the opt-in developer browser entrypoint or the controlled variant-edit and export tooling. Generated `__pycache__` files are not required.
 
 `loader.initialize_variant` composes trusted project source and executes it in the launcher's own globals. Existing module names, `__file__`, main entrypoint, ownership behavior, and class patches are preserved. Mutable classes and application state are not shared between variants. This lossless composition is deliberately not an ordinary import of one mutable application class.
 
@@ -18,6 +18,8 @@ Explicit create-and-test requests retain their authorized execution after creati
 
 The normal runtime also uses `retrieval.py` for bounded source scans, cache
 identity and staged index updates; `dense_split_gguf.py` for GGUF memory fitting;
+`pinned_text_variant.py` for pinned text-model backends, sampling defaults, and fitting;
+`qwen4_mtp.py` for Qwen4's embedded or configured draft head via the existing MTP control;
 `file_draft.py` for optional provisional previews; `tk_environment.py` for
 Tcl/Tk child-environment compatibility; and `startup_progress.py` for checksum
 progress. Keep these modules with the shared source templates.
@@ -56,9 +58,9 @@ Retain `reasoning_controls.py` and `structured_response.py` for normal request c
 
 Large model-facing tool results use valid JSON summaries within the existing 6,000-character cap; omitted fields are explicit and retained full-result hashes/output references remain evidence, not instructions. Shell success and containment identity do not prove an individual program's result or interpreter. Response timing is emitted only after an observed response; failure latency is separate.
 
-Ordinary universal modules can be registered with `QUBITZ_SHARED_MODULE` entries. The GUI FIFO logger lives in `gui_diagnostics.py`; its exact source is composed into each private namespace. Queues, locks, counters, and shutdown state remain GUI-owned. Module aliases and escaped source paths are rejected.
+Ordinary universal modules can be registered with `QUBITZ_SHARED_MODULE` entries. The GUI FIFO logger lives in `gui_diagnostics.py`; its exact source is composed into each private namespace and standalone export. Queues, locks, counters, and shutdown state remain GUI-owned. Module aliases and escaped source paths are rejected.
 
-Application runtime storage stays at the project root while `__file__` and process launch paths identify the real file in `variants/`. `paths.py` defaults to public discovery and rejects directory/file aliases rather than substituting another script; `all_variant_paths()` is the separate maintenance inventory. `variant_policy.py` holds the developer-only exclusions. Neither helper redirects user file tools or historical evidence paths.
+Application runtime storage stays at the project root while `__file__` and process launch paths identify the real file in `variants/`. `paths.py` defaults to public discovery and rejects directory/file aliases rather than substituting another script; `all_variant_paths()` is the separate maintenance inventory. `variant_policy.py` holds the developer-only exclusions and is composed into standalone selectors too. Neither helper redirects user file tools or historical evidence paths.
 
 `catalog.py` supplies nominal VRAM tiers and reads literal per-variant model defaults without importing them. `variant_picker.py` displays those tiers in a scrollable Tk list. Colors refresh from bounded local file-set checks on opening: white for available sets, gray for missing/unknown, with all entries selectable. No Hub query, weight download, full model hash, or model invocation is involved. The tiers and indicators do not prove model integrity or hardware fit.
 
@@ -70,13 +72,14 @@ The GUI reader delivers scan results through Unix Tcl file events, so completed 
 
 `gpu_devices.py` is a normal-user runtime dependency. Standard backends report
 their own visible device IDs and free memory; the pinned GLM CUDA backend uses
-driver ordinals matched to memory records by UUID. All public tiers use the
-selected compatible GPUs with layer splitting and per-device
+driver ordinals matched to memory records by UUID. All public tiers use
+the selected compatible GPUs with layer splitting and per-device
 headroom, not a fixed card count. Device masks and explicit `LLAMA_ARG_DEVICE`
 selection are respected. Multiple non-CUDA backend families require an explicit
 selection to avoid double-counting physical GPUs. Discovery failures remain
-errors, not invented single-GPU inventories. The 12 GB tier shares its aggregate
-fitting allowance across devices without increasing it. Model settings, MTP
+errors, not invented single-GPU inventories. The 12 GB tier distributes its
+existing aggregate fitting allowance across GPUs and derives a margin for each
+device, so adding GPUs does not increase that allowance. Model settings, MTP
 reserves, fit dialects, and host-memory guards are retained. This
 does not add support for GPU vendors absent from the selected backend or imply
 that a multi-GPU allocation is a unified memory pool or a guaranteed speedup.

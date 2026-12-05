@@ -2,7 +2,7 @@
 
 ## Shared Runtime
 
-The normal launcher is `variants/AI_Agent_Qubitz_Laguna-XS-2.1-33B-A3B_Q4.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_Laguna-XS-2.1-33B-A3B_Q4.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [runtime layout](../runtime/README.md). Model settings are unchanged.
+The normal launcher is `variants/AI_Agent_Qubitz_Laguna-XS-2.1-33B-A3B_Q4.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_Laguna-XS-2.1-33B-A3B_Q4.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [packaging and standalone export](../runtime/README.md). Model settings are unchanged.
 
 Local-inference Qubitz variant for poolside Laguna XS 2.1 33B A3B Q4.
 
@@ -24,7 +24,7 @@ Local-inference Qubitz variant for poolside Laguna XS 2.1 33B A3B Q4.
 - Uses local llama.cpp GGUF inference only; no required API, cloud, subscription, or paid hosted inference service.
 
 ## Shared Qubitz Behavior
-- Loads the bundled `HARNESS.enc`; users do not need a separate key.
+- Loads `HARNESS.enc` only. `HARNESS.txt` is an editable source that is never read at runtime, so it must be re-encrypted after any edit.
 - Short direct questions bypass retrieval, embeddings, skills, and MCP/tool loading.
 - Binary and structured files are snapshot-hashed instead of being decoded as text; `read_file_snapshot` returns a SHA-256-bound structured notice for formats such as `.docx`, `.xlsx`, `.pptx`, and `.pdf`.
 - For `.docx`, that snapshot also carries the document's readable text as numbered `[Paragraph N]` lines, extracted from `word/document.xml` with the standard library, so the text can be inspected before editing and without installing anything. The SHA-256 still hashes the real file bytes.
@@ -57,7 +57,7 @@ Local-inference Qubitz variant for poolside Laguna XS 2.1 33B A3B Q4.
 
 ## Current Source-Verified Profile
 
-These values describe the configured launcher, not a guarantee of hardware fit or runtime throughput.
+These are the variant defaults before runtime fitting or user overrides.
 - Model alias: `poolside/Laguna-XS-2.1-GGUF`
 - GGUF repository: `poolside/Laguna-XS-2.1-GGUF`
 - GGUF file: `Laguna-XS-2.1-Q4_K_M.gguf`
@@ -68,4 +68,3 @@ These values describe the configured launcher, not a guarantee of hardware fit o
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - No additional profile-level exception is recorded; model-specific constants and launch logic remain in this variant's launcher.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.
-- Historical documentation refresh 2026-09-19: the then-standalone wrapper included follow-up-aware routing, narrow fixed-response fast paths, explicit online/offline research gating, loaded-context request budgeting, adaptive reasoning/tool budgets, GUI elapsed-time and generation-speed telemetry, and verified completion evidence.

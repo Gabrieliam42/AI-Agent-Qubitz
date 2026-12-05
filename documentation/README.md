@@ -13,6 +13,14 @@ explicit. Weights are not shipped in Git.
 The public Qwen3.8-Flash-Next options are [UD-IQ4_XS](AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-IQ4.md)
 and [UD-Q4_K_XL](AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-Q4_K_XL.md).
 
+New standard-picker options include [Agents-A1 Q8_0](AI_Agent_Qubitz_Agents-A1-Q8_0.md),
+[NousCoder-14B Q8_0](AI_Agent_Qubitz_NousCoder-14B-Q8_0.md),
+[Gemma 4 26B-A4B IT Q8_0](AI_Agent_Qubitz_Gemma-4-26B-A4B-IT-Q8_0.md), and
+[Laguna-S-2.1 IQ4_XS](AI_Agent_Qubitz_Laguna-S-2.1-118B-A8B-IQ4_XS.md).
+They use pinned stock llama.cpp with GPU-first fitting and a physical-RAM
+check. Model-free checks do not establish live fit, performance, or output
+quality. The Gemma variant's separate MTP assistant is not yet enabled.
+
 The project supports private local inference without requiring an API, cloud account, subscription, or paid hosted inference service. Optional online research and configured MCP providers are available when enabled and relevant to the task. Windows-hosted and WSL-hosted workspaces are supported through the existing WSL-to-Windows execution paths.
 
 ## Current Structure
@@ -24,7 +32,6 @@ The project supports private local inference without requiring an API, cloud acc
 - `HARNESS.enc`: runtime harness artifact loaded by variants.
 - `runtime/policy_bundle.json` and `_policy_runtime` binaries: version-bound native harness loader; no user key file is required.
 - `.cache/`: project-local model, llama.cpp, and retrieval caches.
-- `backup/`: local project backups and recovery copies; not shipped.
 
 For a conservative user runtime bundle, retain the normal root launcher (unless launching
 one selected variant directly), the selected public launcher, the complete
@@ -49,7 +56,7 @@ and caches are not shipped in Git. Keep the published runtime package together.
 
 ## Dependencies
 
-`requirements.txt` contains the project CUDA/ML, retrieval, MCP, and document dependencies, including `openpyxl>=3.1.5`, `pypdf>=6.16.1`, and `xlrd>=2.0.2`. Developer test/lint tooling is not required for normal use.
+`requirements.txt` lists the pinned CUDA/ML, retrieval, MCP, and document dependencies. Developer test and lint tooling is not required for normal use.
 
 Package installation targets the active workspace environment and follows the harness approval and compatibility rules. A package requested for a specific workspace is not implicitly treated as a request to install every entry in a repository requirements file.
 
@@ -84,10 +91,10 @@ means missing, incomplete, or unverified. Gray rows remain selectable. The
 in-app picker supports scrolling and keyboard navigation. Opening either picker
 does not download weights. Starting a selected variant can
 download missing model files when online, after checking their metadata and
-available storage. During preparation, managed files with an unexpected size or
-invalid header are moved aside rather than deleted. An explicitly configured
-model path is not automatically replaced. Cache indicators do not establish full
-file integrity or hardware fit.
+available storage. Depending on the variant, managed files with an unexpected
+size or invalid header are moved aside or rejected without changing the file.
+An explicitly configured model path is not automatically replaced. Cache
+indicators do not establish full file integrity or hardware fit.
 
 When a request identifies an exact workspace path, Qubitz can read it without a
 repository-wide index. Requests that need broader context use bounded retrieval.

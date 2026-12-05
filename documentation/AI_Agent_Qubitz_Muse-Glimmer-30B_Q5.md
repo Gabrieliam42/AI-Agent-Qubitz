@@ -2,7 +2,7 @@
 
 ## Shared Runtime
 
-The normal launcher is `variants/AI_Agent_Qubitz_Muse-Glimmer-30B_Q5.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_Muse-Glimmer-30B_Q5.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [runtime layout](../runtime/README.md). Model settings are unchanged.
+The normal launcher is `variants/AI_Agent_Qubitz_Muse-Glimmer-30B_Q5.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_Muse-Glimmer-30B_Q5.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [packaging and standalone export](../runtime/README.md). Model settings are unchanged.
 
 Local-inference Qubitz variant for Muse Glimmer 30B Q5.
 
@@ -22,12 +22,12 @@ Local-inference Qubitz variant for Muse Glimmer 30B Q5.
 - The current Qubitz interface is text-oriented; Muse's optional image-input path is not wired by this variant.
 
 ## Current State
-* Available in the normal variant picker.
+- Registered in `qubitz_variant_profiles.json` and discovered automatically by the GUI variant selector and evaluation tooling.
 - Loads `HARNESS.enc` at runtime; the editable plaintext harness is not a runtime input.
 - Live model download, load, and behavior tests have not yet been run for this new variant.
 ## Current Source-Verified Profile
 
-These values describe the configured launcher, not a guarantee of hardware fit or runtime throughput.
+These are the variant defaults before runtime fitting or user overrides.
 - Model alias: `unsloth/Muse-Glimmer-30B-GGUF`
 - GGUF repository: `unsloth/Muse-Glimmer-30B-GGUF`
 - GGUF file: `Muse-Glimmer-30B-UD-Q5_K_XL.gguf`
@@ -38,4 +38,3 @@ These values describe the configured launcher, not a guarantee of hardware fit o
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - No additional profile-level exception is recorded; model-specific constants and launch logic remain in this variant's launcher.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.
-- Historical documentation refresh 2026-09-19: the then-standalone wrapper included follow-up-aware routing, narrow fixed-response fast paths, explicit online/offline research gating, loaded-context request budgeting, adaptive reasoning/tool budgets, GUI elapsed-time and generation-speed telemetry, and verified completion evidence.
