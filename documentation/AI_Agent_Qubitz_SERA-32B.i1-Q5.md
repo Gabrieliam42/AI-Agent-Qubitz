@@ -2,7 +2,7 @@
 
 ## Shared Runtime
 
-The normal launcher is `variants/AI_Agent_Qubitz_SERA-32B.i1-Q5.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_SERA-32B.i1-Q5.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [runtime layout](../runtime/README.md). Model settings are unchanged.
+The normal launcher is `variants/AI_Agent_Qubitz_SERA-32B.i1-Q5.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_SERA-32B.i1-Q5.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [packaging and standalone export](../runtime/README.md). Model settings are unchanged.
 
 Local-inference Qubitz variant for Ai2 SERA-32B i1 Q5_K_S.
 
@@ -25,7 +25,7 @@ Local-inference Qubitz variant for Ai2 SERA-32B i1 Q5_K_S.
 
 ## Qubitz Behavior
 
-- Remains independently runnable and contains its own GUI, CLI, retrieval, MCP/tool, transaction, completion-verification, routing, memory, and thermal behavior.
+- Can be launched directly with the shared `runtime/` package, which supplies the GUI, CLI, retrieval, tools, and verification behavior.
 - Short direct questions bypass retrieval, embeddings, skills, and MCP/tool loading.
 - Repository and coding tasks use local retrieval, bounded tools, transactional edit guards, and verified completion evidence.
 - Runtime loads `HARNESS.enc`; development-time synchronization is not a runtime dependency.

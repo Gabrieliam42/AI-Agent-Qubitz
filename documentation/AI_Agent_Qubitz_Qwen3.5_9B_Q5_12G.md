@@ -2,7 +2,7 @@
 
 ## Shared Runtime
 
-The normal launcher is `variants/AI_Agent_Qubitz_Qwen3.5_9B_Q5_12G.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_Qwen3.5_9B_Q5_12G.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [runtime layout](../runtime/README.md). Model settings are unchanged.
+The normal launcher is `variants/AI_Agent_Qubitz_Qwen3.5_9B_Q5_12G.py` and requires project-root `runtime/`. Use `AI Agent Qubitz.py --variant AI_Agent_Qubitz_Qwen3.5_9B_Q5_12G.py` or run the variant directly. Universal source is shared; specific source and mutable runtime state remain isolated. See [packaging and standalone export](../runtime/README.md). Model settings are unchanged.
 
 Local-inference Qubitz variant for Qwen 3.5 9B UD-Q5_K_XL.
 
@@ -19,14 +19,14 @@ Local-inference Qubitz variant for Qwen 3.5 9B UD-Q5_K_XL.
 - Retains a `q8_0` KV cache because Qwen3.5 uses hybrid linear and full attention.
 - Uses the stable official llama.cpp `v0.2.0` Windows CUDA 12.4 runtime, resolved to build `b10566` and cached under `.cache/llama.cpp-b10566/`; if missing, it downloads that build and reuses it. Set `QUBITZ_LLAMA_CPP_RUNTIME_CHANNEL=previous` to roll back to `b10549`, or `legacy` for `b9193`.
 - Sizes the llama.cpp server GPU-first: model weights are placed in VRAM, then the KV cache is fitted from the remaining VRAM behind a 1536 MiB safety margin. The configured context is a ceiling the runtime clamps down to whatever fits.
-- When weights nearly fill usable VRAM the KV cache can drop from `q8_0` to `q4_0`. The backend can fit the context and offload weights rather than pinning every layer to the GPU.
+- When weights nearly fill usable VRAM the KV cache can drop from `q8_0` to `q4_0`. This profile still lets the backend fit the context and offload weights rather than pinning all layers to the GPU.
 - The effective loaded window can be below the configured ceiling. Historical fitting examples on one 24 GB card were 90368 tokens for a 20.61 GiB model and 16384 for a 21.11 GiB model; these are not current fit guarantees. The wrapper reads loaded context from the server's `/props` and synchronizes its effective runtime context.
-- Selects all compatible GPUs visible to its backend and shares one `12288` MiB fitting budget across them. The context ceiling and safety headroom are unchanged.
+- Selects all compatible GPUs visible to its backend and shares one `12288` MiB fitting budget across them, not one budget per GPU. The per-device headroom and context ceiling are unchanged.
 - Supports GUI, CLI, and stdio MCP server modes.
 - Uses local llama.cpp GGUF inference only; no required API, cloud, subscription, or paid hosted inference service.
 
 ## Shared Qubitz Behavior
-- Loads the bundled `HARNESS.enc`; users do not need a separate key.
+- Loads `HARNESS.enc` only. `HARNESS.txt` is an editable source that is never read at runtime, so it must be re-encrypted after any edit.
 - Short direct questions bypass retrieval, embeddings, skills, and MCP/tool loading.
 - Binary and structured files are snapshot-hashed instead of being decoded as text; `read_file_snapshot` returns a SHA-256-bound structured notice for formats such as `.docx`, `.xlsx`, `.pptx`, and `.pdf`.
 - For `.docx`, that snapshot also carries the document's readable text as numbered `[Paragraph N]` lines, extracted from `word/document.xml` with the standard library, so the text can be inspected before editing and without installing anything. The SHA-256 still hashes the real file bytes.
@@ -59,7 +59,7 @@ Local-inference Qubitz variant for Qwen 3.5 9B UD-Q5_K_XL.
 
 ## Current Source-Verified Profile
 
-These values describe the configured launcher, not a guarantee of hardware fit or runtime throughput.
+These are the variant defaults before runtime fitting or user overrides.
 - Model alias: `unsloth/Qwen3.5-9B-GGUF`
 - GGUF repository: `unsloth/Qwen3.5-9B-GGUF`
 - GGUF file: `Qwen3.5-9B-UD-Q5_K_XL.gguf`
@@ -70,4 +70,3 @@ These values describe the configured launcher, not a guarantee of hardware fit o
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - No additional profile-level exception is recorded; model-specific constants and launch logic remain in this variant's launcher.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.
-- Historical documentation refresh 2026-09-19: the then-standalone wrapper included follow-up-aware routing, narrow fixed-response fast paths, explicit online/offline research gating, loaded-context request budgeting, adaptive reasoning/tool budgets, GUI elapsed-time and generation-speed telemetry, and verified completion evidence.

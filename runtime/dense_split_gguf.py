@@ -46,7 +46,7 @@ def fit_arguments(devices, weight_bytes, num_ctx, *, max_context, margin_mib, kv
     usable = [int(device["free_mib"]) - margin_mib for device in devices]
     if any(mib <= 0 for mib in usable):
         raise RuntimeError(f"A selected GPU cannot retain the {margin_mib} MiB safety margin.")
-    # Count full-window F16 K+V even for local-attention layers and quantized cache.
+    # Count the requested full window using the caller's KV budget (F16 by default).
     scratch = 4 * GIB
     full_kv_upper = num_ctx * kv_bytes_per_token
     host_estimate = max(0, weight_bytes + full_kv_upper + scratch - sum(usable) * MIB)
@@ -151,7 +151,7 @@ def require_backend(executable, minimum):
 
 def install(app, *, subdir, revision, names, sizes, max_context, margin_mib, kv_type, tag, preflight,
             release=None, minimum_build=None, kv_bytes_per_token=DEFAULT_KV_BYTES_PER_TOKEN,
-            runtime_channel="dense-split-isolated"):
+            runtime_channel="dense-split-isolated", extra_memory=None):
     base = app.base
     repo = base.DEFAULT_HF_GGUF_REPO_ID
     original_resolve = base.resolve_gguf_model_path
@@ -227,10 +227,11 @@ def install(app, *, subdir, revision, names, sizes, max_context, margin_mib, kv_
             model = native_path(argv[argv.index("--model") + 1])
             validate_shards(model, names, sizes)
             require_backend(executable, minimum_build if minimum_build is not None else int(tag[1:]))
-            args = fit_arguments(discover_devices(executable), sum(sizes), self.config.num_ctx,
+            extra_bytes, extra_kv = extra_memory(self.config) if extra_memory is not None else (0, 0)
+            args = fit_arguments(discover_devices(executable), sum(sizes) + extra_bytes, self.config.num_ctx,
                                  max_context=max_context, margin_mib=margin_mib, kv_type=kv_type,
                                  host_available=host_available_bytes(executable, in_wsl=base.in_wsl()),
-                                 kv_bytes_per_token=kv_bytes_per_token)
+                                 kv_bytes_per_token=kv_bytes_per_token + extra_kv)
             return [*strip_fit_options(argv), *args]
 
         return rewrite_launch_command(original_launch(self), configured)
