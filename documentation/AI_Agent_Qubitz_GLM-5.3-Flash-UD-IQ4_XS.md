@@ -66,10 +66,35 @@ fallback to a different model or an unrelated backend profile.
 The backend must support both the GGUF architecture name `glm5-next` and its
 metadata namespace, not merely rename it to `glm5next`.
 
+Historical IQ3 tests completed short arithmetic and calculator generation. One
+48-token calculator response decoded at about 2.47 tokens/second. Longer runs
+hit Windows commit pressure; the last normal October 20 launch stopped during
+loading at 1.92 GiB free physical RAM. These are historical results, not current
+performance or stability qualification. The context ceiling is not a fit guarantee.
+
 EXL3, expert-cache/native-loader experiments, DFlash2, TriAttention and older
 IQ4-only flags are not enabled by this restoration. The historical experimental
 loader repairs were not integrated into the normal variant and are not assumed
 to fix its peak-memory problem.
+
+Recovery evidence and source-line references are under
+`.cache/restore_glm53_20261111_01/`; historical run outputs remain immutable.
+
+Historical IQ3 restoration verification on 2026-11-12: scoped Ruff, 22 GLM acquisition tests,
+normal selected-variant CLI help, the real Windows/WSL memory-counter query and
+the 41-public-variant model-free release gate passed. Earlier broader partial
+test runs and their corrected failures remain recorded; this is not a claim of
+a clean full-repository test run or live model acceptance. No weights or native
+backend were downloaded, installed or started during restoration.
+
+The later IQ4 quantization, filename and three-GPU configuration are a new
+baseline; those historical IQ3 gate and inference results do not qualify it.
+On 2026-11-12 the five local IQ4 shard files matched the declared sizes and had
+GGUF headers; this is not full integrity or load verification. The required
+isolated backend executable was absent. The 877 focused model-free regressions
+passed, including lifecycle, acquisition fixtures, three-GPU launch contracts,
+retrieval status and four-tier Tk/browser catalogs. Live compatibility,
+memory fit and performance remain unverified.
 
 ## Native Runtime Profiles
 

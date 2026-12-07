@@ -12,6 +12,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .ngram import configure_owned_ngram
+
 
 def exclusive(path: Path, value: dict) -> None:
     with path.open("x", encoding="utf-8") as stream:
@@ -86,12 +88,14 @@ def prepare(server, command: list[str], translate) -> list[str]:
         if re.sub(pattern, "", line).strip():
             raise ValueError("Owned native arguments are not literal PowerShell strings")
         native_command = [part[1:-1].replace("''", "'") for part in re.findall(pattern, line)]
+        native_command = configure_owned_ngram(server, native_command)
         lines[positions[0]] = powershell_launch(native_command, str(translate(directory)), token)
         result = list(command)
         result[index] = base64.b64encode("\n".join(lines).encode("utf-16le")).decode("ascii")
         native_handle_in_powershell = True
     else:
-        result = command
+        native_command = configure_owned_ngram(server, native_command)
+        result = native_command
     exclusive(directory / "intent.json", {"owner_token": token, "command": native_command,
                                           "native_handle_in_powershell": native_handle_in_powershell})
     return result

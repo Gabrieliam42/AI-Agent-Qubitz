@@ -32,14 +32,14 @@ def configured_mtp(base, config, enabled, head_mode=None):
     return candidate
 
 
-def reset_mtp_runner(runner):
+def reset_mtp_runner(runner, control="MTP"):
     """Do not allow a replacement backend after missing or uncertain owned cleanup."""
     manager = getattr(getattr(runner, "_llm", None), "server_process", None)
     owned = getattr(manager, "_qubitz_owned_launch_epoch", None) is not None
     runner.reset_runtime()
     outcome = getattr(manager, "_qubitz_cleanup_outcome", None)
     if (owned and not outcome) or (outcome and outcome.get("status") not in {"stopped", "recovered_after_proxy_close"}):
-        raise RuntimeError("MTP change held: the owned backend did not confirm cleanup; no restart was attempted.")
+        raise RuntimeError(f"{control} change held: the owned backend did not confirm cleanup; no restart was attempted.")
     return dict(outcome or {})
 
 
@@ -52,6 +52,7 @@ class MTPGuiControl:
         self.closing = False
         self.selection = getattr(gui.config, "mtp_enabled", None)
         self.head_selection = getattr(gui.config, "mtp_head_mode", None)
+        self.ngram_selection = getattr(gui.config, "ngram_enabled", True)
         self.original_busy = gui._set_busy
         self.original_close = gui._handle_close
         controls = gui.temperature_entry.master
@@ -68,6 +69,13 @@ class MTPGuiControl:
         self.head_selector.bind("<<ComboboxSelected>>", self.change)
         self.detail = gui.ttk.Label(self.group)
         self.detail.pack(side="left", padx=(6, 0))
+        gui.ttk.Label(self.group, text="N-gram").pack(side="left", padx=(12, 0))
+        self.ngram_variable = gui.tk.StringVar(master=gui.root)
+        self.ngram_selector = gui.ttk.Combobox(
+            self.group, textvariable=self.ngram_variable, values=("Off", "On"), width=4, state="readonly",
+        )
+        self.ngram_selector.pack(side="left", padx=(6, 0))
+        self.ngram_selector.bind("<<ComboboxSelected>>", self.change_ngram)
         gui._set_busy = self.set_busy
         gui._handle_close = self.close
         gui.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -77,12 +85,15 @@ class MTPGuiControl:
         status = mtp_control_status(self.base, self.gui.config)
         self.variable.set(("On" if status["enabled"] else "Off") if status["supported"] else "N/A")
         self.detail.configure(text=status.get("label", "variant-managed"))
-        disabled = bool(self.gui.busy or self.transition or not status["supported"])
-        self.selector.configure(state="disabled" if disabled else "readonly")
+        disabled = self.change_blocked()
+        mtp_disabled = disabled or not status["supported"]
+        self.selector.configure(state="disabled" if mtp_disabled else "readonly")
+        self.ngram_variable.set("On" if self.ngram_selection else "Off")
+        self.ngram_selector.configure(state="disabled" if disabled else "readonly")
         choices = status.get("head_modes", {})
         if choices and status["enabled"]:
             self.detail.configure(text="" if status.get("selected_head") else status.get("label", ""))
-            self.head_selector.configure(values=tuple(choices), state="disabled" if disabled else "readonly")
+            self.head_selector.configure(values=tuple(choices), state="disabled" if mtp_disabled else "readonly")
             selected = status.get("selected_head")
             self.head_variable.set(next((label for label, mode in choices.items() if mode == selected), ""))
             self.head_selector.pack(side="left", padx=(6, 0), before=self.detail)
@@ -98,8 +109,9 @@ class MTPGuiControl:
 
     def sync(self):
         # Workspace switches use dataclasses.replace and omit dynamic fields.
-        if self.selection is not None:
-            for config in (self.gui.config, self.gui.agent.config):
+        for config in (self.gui.config, self.gui.agent.config):
+            config.ngram_enabled = self.ngram_selection
+            if self.selection is not None:
                 config.mtp_enabled = self.selection
                 if self.head_selection is not None:
                     config.mtp_head_mode = self.head_selection
@@ -111,10 +123,7 @@ class MTPGuiControl:
         choices = status.get("head_modes", {})
         head_mode = (choices.get(self.head_variable.get(), status.get("selected_head"))
                      if choices else None)
-        if (gui.busy or self.transition or self.closing or getattr(gui, "pending_prompts", ())
-                or getattr(gui, "_qubitz_close_started", False)
-                or getattr(gui, "_qubitz_workspace_transition", None) is not None
-                or getattr(gui, "_qubitz_variant_switch_in_progress", False)):
+        if self.change_blocked():
             self.refresh()
             return
         try:
@@ -126,28 +135,53 @@ class MTPGuiControl:
         if status["enabled"] == enabled and (head_mode is None or head_mode == status.get("selected_head")):
             self.refresh()
             return
+        candidate.ngram_enabled = self.ngram_selection
+        self.begin("MTP", candidate)
+
+    def change_blocked(self):
+        gui = self.gui
+        return bool(
+            gui.busy or self.transition or self.closing or getattr(gui, "pending_prompts", ())
+            or getattr(gui, "_qubitz_close_started", False)
+            or getattr(gui, "_qubitz_workspace_transition", None) is not None
+            or getattr(gui, "_qubitz_variant_switch_in_progress", False)
+            or getattr(gui.agent, "_background_model_prewarm_in_progress", False)
+            or getattr(gui, "_qubitz_manual_server_worker", None) is not None
+        )
+
+    def change_ngram(self, _event=None):
+        enabled = self.ngram_variable.get() == "On"
+        if self.change_blocked() or enabled == self.ngram_selection:
+            self.refresh()
+            return
+        candidate = _mtp_copy.copy(self.gui.config)
+        candidate.ngram_enabled = enabled
+        self.begin("N-gram", candidate)
+
+    def begin(self, control, candidate):
+        gui = self.gui
         old_agent = gui.agent
         state = {"finished": _mtp_threading.Event(), "agent": None, "error": None,
-                 "cleanup_started": False, "config": candidate}
+                 "cleanup_started": False, "config": candidate, "control": control}
         self.transition = state
         # Existing send/workspace guards also protect this owned transition.
         gui._qubitz_workspace_transition = state
         gui.pending_prompts.clear()
         gui._set_busy(True)
-        gui.status_var.set("Stopping backend to change MTP...")
-        gui._append_transcript("status", "Changing MTP; waiting for verified owned backend cleanup. No model will start yet.")
+        gui.status_var.set(f"Stopping backend to change {control}...")
+        gui._append_transcript("status", f"Changing {control}; waiting for verified owned backend cleanup. No model will start yet.")
 
         def prepare():
             try:
-                state["agent"] = self.base.AgentRunner(candidate)
+                state["agent"] = self.base.AgentRunner(candidate) if control == "MTP" else old_agent
                 state["cleanup_started"] = True
-                state["cleanup"] = reset_mtp_runner(old_agent)
+                state["cleanup"] = reset_mtp_runner(old_agent, control)
             except Exception as exc:  # noqa: BLE001 - publish transition failures on the Tk thread.
                 state["error"] = f"{type(exc).__name__}: {exc}"
             finally:
                 state["finished"].set()
 
-        _mtp_threading.Thread(target=prepare, name="qubitz-mtp-transition", daemon=True).start()
+        _mtp_threading.Thread(target=prepare, name="qubitz-decoder-transition", daemon=True).start()
         gui.root.after(0, self.finish)
 
     def finish(self):
@@ -158,9 +192,10 @@ class MTPGuiControl:
             gui.root.after(50, self.finish)
             return
         if state["error"]:
-            gui.status_var.set("MTP cleanup held; close the application." if state["cleanup_started"] else "Ready")
+            control = state["control"]
+            gui.status_var.set(f"{control} cleanup held; close the application." if state["cleanup_started"] else "Ready")
             gui._append_transcript("error", state["error"])
-            gui.messagebox.showerror("MTP change failed", state["error"])
+            gui.messagebox.showerror(f"{control} change failed", state["error"])
             if not state["cleanup_started"]:
                 self.transition = None
                 gui._qubitz_workspace_transition = None
@@ -170,19 +205,29 @@ class MTPGuiControl:
 
     def commit(self):
         state, gui = self.transition, self.gui
-        gui.config, gui.agent = state["config"], state["agent"]
-        self.selection = gui.config.mtp_enabled
-        self.head_selection = getattr(gui.config, "mtp_head_mode", None)
-        gui._qubitz_mtp_cleanup_receipt = state["cleanup"]
+        control = state["control"]
+        if control == "MTP":
+            gui.config, gui.agent = state["config"], state["agent"]
+            self.selection = gui.config.mtp_enabled
+            self.head_selection = getattr(gui.config, "mtp_head_mode", None)
+            gui._qubitz_mtp_cleanup_receipt = state["cleanup"]
+        else:
+            self.ngram_selection = state["config"].ngram_enabled
+            self.sync()
         self.transition = None
         gui._qubitz_workspace_transition = None
         gui.pending_prompts.clear()
         gui.cancel_requested = False
         gui._set_busy(False)
         gui.status_var.set("Ready")
-        status = mtp_control_status(self.base, gui.config)
-        label = status.get("label", "On") if self.selection else "Off"
-        gui._append_transcript("status", f"MTP {label} selected. Backend starts on the next task; transcript retained.")
+        if control == "MTP":
+            status = mtp_control_status(self.base, gui.config)
+            label = status.get("label", "On") if self.selection else "Off"
+            message = f"MTP {label} selected. Backend starts on the next task; transcript retained."
+        else:
+            label = "On" if self.ngram_selection else "Off"
+            message = f"N-gram {label} selected for the next compatible owned backend launch."
+        gui._append_transcript("status", message)
 
     def close(self):
         state, gui = self.transition, self.gui
@@ -196,7 +241,7 @@ class MTPGuiControl:
             return
         if state["error"] and state["cleanup_started"]:
             # Unknown shutdown is not retried by the ordinary GUI close path.
-            print("[warning] MTP transition cleanup remains unverified: " + state["error"], file=_mtp_sys.stderr)
+            print(f"[warning] {state['control']} transition cleanup remains unverified: " + state["error"], file=_mtp_sys.stderr)
             gui.root.destroy()
             return
         if not state["error"]:

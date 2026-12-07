@@ -288,6 +288,12 @@ class _CommandResult(dict[str, Any]):
 # <QUBITZ_SHARED_SYMBOL:wrapper:04576da9bc541ffb> module/ClassDef:_ToolPermissionBroker:0/FunctionDef:authorize:0
     def authorize(self, name: str, arguments: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
         normalized = name.lower()
+        from runtime.host_actions import contains_host_command
+
+        if contains_host_command(self._command_text(normalized, arguments)):
+            return False, {"status": "host_action_denied", "dispatch_attempted": False, "retryable": False,
+                           "reason": "Host power actions require the dedicated interactive confirmation. "
+                                     "Do not retry through a shell, script, or another tool."}
         if ((normalized == "open_urls_in_browser" or normalized in self._EXECUTION_TOOLS and re.search(
                 r"\b(?:start-process|webbrowser|firefox|chrome|msedge|xdg-open)\b", self._command_text(normalized, arguments), re.IGNORECASE))
                 and any((row.get("browser_handoff") or {}).get("status") in {"browser_dispatched", "browser_handoff_unknown"}
@@ -2449,7 +2455,15 @@ from contextvars import ContextVar
             if not getattr(self, "_qubitz_prompt_timer_armed", False):
                 self._qubitz_prompt_started_at = base.time.perf_counter()
             self._qubitz_prompt_timer_armed = False
+            previous_run = getattr(self, "_active_gui_run_id", None)
+            actions = getattr(self, "_qubitz_host_actions", None)
+            if actions is not None:
+                actions.on_task_start()
             super()._start_prompt(prompt, queued=queued)
+            if getattr(self, "_active_gui_run_id", None) != previous_run:
+                from runtime.host_actions import note_turn
+
+                note_turn(self, prompt)
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:10a6271a36f4d100> module/ClassDef:LocalOnlyApp:0/FunctionDef:_build_gui_class:0/ClassDef:EnhancedGUI:0/FunctionDef:__init__:0/Expr:Expr:4
                 self.transcript.configure(exportselection=False)
@@ -12835,6 +12849,10 @@ _HARNESS_ROUTE_BLOCKS = {
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:5374ad6f2dcf975b> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedAgentRunner:0/FunctionDef:run_sync:0
         def run_sync(self, prompt: str, callback: Any = None) -> str:
+            from runtime.host_actions import parse_request
+
+            if parse_request(prompt) is not None:
+                return "Host power requests require interactive confirmation in the local Qubitz desktop GUI. No action was taken."
             self.set_access_mode(getattr(self.config, "access_mode", self.access_mode))
             existing_llm = getattr(self, "_llm", None)
             reset_metrics = getattr(existing_llm, "qubitz_reset_generation_metrics", None)
@@ -14197,7 +14215,9 @@ def _canonical_http_url(value: Any) -> str:
                         variable.set("-- tok/s")
                     self._append_transcript("tool", message)
                 elif kind == "answer":
-                    self._append_transcript("assistant", self._finalize_elapsed_message(message))
+                    terminal = self._finalize_elapsed_message(message)
+                    self._append_transcript("assistant", terminal)
+                    self._qubitz_host_terminal = (run_id, terminal)
                 elif kind == "error":
                     variable = getattr(self, "token_speed_var", None)
                     if variable is not None:
@@ -14209,6 +14229,11 @@ def _canonical_http_url(value: Any) -> str:
                     if callable(collapse_reasoning):
                         collapse_reasoning(defer_for_reading=True)
                     self._set_busy(False)
+                    terminal_id, terminal = getattr(self, "_qubitz_host_terminal", (None, ""))
+                    self._qubitz_host_terminal = (None, "")
+                    actions = getattr(self, "_qubitz_host_actions", None)
+                    if actions is not None:
+                        actions.on_done(run_id, terminal if terminal_id == run_id else "")
                     if self.pending_prompts:
                         next_prompt = self.pending_prompts.pop(0)
                         self._update_send_button()
@@ -14977,6 +15002,9 @@ def _install_gui_run_controls(app: LocalOnlyApp) -> None:
                 return
             if selected == self.config.workspace.resolve():
                 return
+            actions = getattr(self, "_qubitz_host_actions", None)
+            if actions is not None and actions.cancel(announce=False):
+                self._append_transcript("status", "Pending Windows shutdown cancelled for the workspace change.")
             old_agent = self.agent
             candidate_config = base.replace(
                 self.config, workspace=selected, runtime_workspace=old_agent.runtime_workspace,
@@ -15044,6 +15072,9 @@ def _install_gui_run_controls(app: LocalOnlyApp) -> None:
             if getattr(self, "_qubitz_close_started", False):
                 return
             self._qubitz_close_started = True
+            actions = getattr(self, "_qubitz_host_actions", None)
+            if actions is not None:
+                actions.cancel(announce=False)
             close_delivery = getattr(self, "_qubitz_close_gui_event_delivery", None)
             if callable(close_delivery):
                 close_delivery()
@@ -15359,6 +15390,9 @@ if ($null -ne $process) {{
             requesting = self.busy and not self.cancel_requested
             super()._request_cancel()
             if requesting and self.cancel_requested:
+                actions = getattr(self, "_qubitz_host_actions", None)
+                if actions is not None and actions.cancel(announce=False):
+                    self._append_transcript("status", "Pending Windows shutdown cancelled with the task.")
                 self._append_transcript(
                     "status",
                     "Cancellation requested for the active task; a blocking step may need "
@@ -17519,6 +17553,7 @@ def _direct_wheel_provenance_matches(
         if name not in {
             "run_command",
             "run_cmd_command",
+            "run_shell_command",
             "run_project_command",
             "run_powershell_command",
             "sandbox_run_command",
@@ -31813,9 +31848,13 @@ def _loaded_llamacpp_context_window(client: Any) -> int:
             caps = caps if isinstance(caps, dict) else {}
             template = props.get("chat_template")
             build = str(props.get("build_info") or "")[:160]
+            server = getattr(client, "server_process", None)
+            verified_build = getattr(server, "_qubitz_verified_build", None)
+            build_receipt = verified_build() if callable(verified_build) else ""
             client._qubitz_backend_identity = {
                 "build": build,
-                "supports_prompt_progress": backend_supports_prompt_progress(settings, build),
+                "supports_prompt_progress": (backend_supports_prompt_progress(settings, build)
+                                             or backend_supports_prompt_progress(settings, build_receipt)),
                 "template_sha256": hashlib.sha256(template.encode("utf-8")).hexdigest()
                 if isinstance(template, str) else None,
                 "model_alias": str(props.get("model_alias") or "")[:240],
@@ -36255,6 +36294,16 @@ print(json.dumps(result))
         def send_prompt(self) -> None:
             raw_prompt = self.prompt_box.get("1.0", "end").strip()
             if not raw_prompt:
+                return
+            from runtime.host_actions import TkHostActions, parse_request
+
+            if (request := parse_request(raw_prompt)) is not None:
+                self.prompt_box.delete("1.0", "end")
+                self._append_transcript("user", raw_prompt)
+                actions = getattr(self, "_qubitz_host_actions", None)
+                if actions is None:
+                    self._qubitz_host_actions = actions = TkHostActions(self)
+                actions.submit(request)
                 return
             if cancel_pattern.fullmatch(raw_prompt):
                 self.prompt_box.delete("1.0", "end")

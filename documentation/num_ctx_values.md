@@ -59,13 +59,15 @@
 57. `AI_Agent_Qubitz_SERA-32B.i1-Q5.py`: `40960`
 58. `AI_Agent_Qubitz_Tiel-Coder-35B-A3B-MTP-Q4.py`: `262144`
 59. `AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.py`: `262144`
+60. `AI_Agent_Qubitz_Ornith-1.5-397B-IQ3_XXS-UD.py`: `262144`
+61. `AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ3_XXS.py`: `202752`
 
 These are configured launcher defaults. The Qwen3.5 9B 12 GB variant caps context at `101376` on every GPU.
 
-GLM-5.3-Flash now uses UD-IQ4_XS, retaining the `202752` default and `1048576`
-architectural ceiling. Its automatic multi-GPU/RAM-overflow policy and native memory guards
-still apply. Automatic backend preparation and a narrow live workflow do not
-establish full-context fit or long-context stability.
+The GLM-5.3-Flash UD-IQ3_XXS and UD-IQ4_XS variants both request `202752` under the
+`1048576` architectural ceiling. Their automatic multi-GPU placement and native
+memory guards still apply. The requested context does not guarantee full-context
+fit or long-context stability.
 
 These are configured requests, not guaranteed effective windows. Some variants allow llama.cpp to fit a smaller window. Others, including the new pinned text variants, keep the requested window as the fit floor and can refuse startup when available memory is insufficient.
 
@@ -74,6 +76,7 @@ Gemma 4 12B Unified and Ministral 3 8B Instruct 2512 both retain `262144`: Googl
 Hypernova 60B 2605 uses `131072` because its authoritative model configuration declares `max_position_embeddings: 131072`. Its YaRN configuration scales an original `4096` positions by a factor of `32`, producing `131072`; the model card also evaluates Terminal-Bench with `max-model-len 131072`. Automatic multi-GPU selection does not guarantee full-window fit or change the declared context limit. Setting it to `262144` would be unsupported context extrapolation, not restoration of a documented 256K trained context.
 
 Llama-3.3-Nemotron-Super-49B-v1.5 uses `131072` because NVIDIA's authoritative model configuration declares `max_position_embeddings: 131072`, with Llama 3 RoPE scaling from an original `8192` positions by a factor of `16`.
+
 
 Qwen3-Coder-Next also keeps `262144`: its [official configuration](https://huggingface.co/Qwen/Qwen3-Coder-Next/blob/main/config.json) and [model card](https://huggingface.co/Qwen/Qwen3-Coder-Next) declare that native limit. Automatic multi-GPU fitting may lower the effective loaded window; adding a coding-specialized model does not authorize context extrapolation.
 

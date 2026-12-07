@@ -28,7 +28,10 @@ def initialize_variant(namespace: dict[str, Any], spec: dict[str, Any]) -> None:
         from .wsl_driver import bind_wsl_driver
 
         bind_wsl_driver()
-    if (run_main and path.name == "AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.py"
+    if (run_main and path.name in {
+        "AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ3_XXS.py",
+        "AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.py",
+    }
             and not any(flag in sys.argv for flag in ("--help", "-h"))):
         from .bootstrap import ensure_application_dependencies
 
@@ -49,9 +52,11 @@ def initialize_variant(namespace: dict[str, Any], spec: dict[str, Any]) -> None:
     # source must also remain available to traceback and inspect consumers.
     linecache.cache[str(path)] = (len(source.encode("utf-8")), None, source.splitlines(keepends=True), str(path))
     exec(code, namespace, namespace)  # noqa: S102 - trusted project source, not user/model text
+    from .session_controls import install_session_controls
     from .workflow import install_workflow_records
 
     install_workflow_records(namespace["_APP"].base)
+    install_session_controls(namespace)
     if ui_initializer is not None:
         ui_initializer(namespace)
     if developer_web:

@@ -533,12 +533,15 @@ class BGECodeEmbedder:
 
     def _encode(self, texts: Sequence[str], *, prompt: str | None = None) -> Any:
         checkpoint = getattr(self, "_qubitz_retrieval_checkpoint", lambda: None)
-        started = time.monotonic()
         checkpoint()
-        if not self._loaded or self._released_from_gpu:
-            self._report("Preparing the embedding model for repository retrieval.")
+        preparing = not self._loaded or self._released_from_gpu
+        if preparing:
+            self._report("Preparing embedding dependencies, tokenizer and model before encoding.")
+        prepared_at = time.monotonic()
         self.load()
         checkpoint()
+        if preparing:
+            self._report(f"Embedding model setup completed in {time.monotonic() - prepared_at:.1f}s.")
         import numpy as np
 
         torch = self._torch
@@ -546,6 +549,7 @@ class BGECodeEmbedder:
         batch_size = self._cuda_batch_size(len(texts))
         kind = "query" if prompt else "document"
         self._report(f"Encoding {len(texts)} {kind} chunk(s) on {self.device} with batch size {batch_size}.")
+        started = time.monotonic()
         for start in range(0, len(texts), batch_size):
             checkpoint()
             if start and start % (batch_size * 16) == 0:
@@ -2402,11 +2406,6 @@ class AgentRunner:
                     f"for num_ctx={self.config.num_ctx}."
                 ),
             )
-            self._emit(
-                callback,
-                "status",
-                "Preparing repository context before loading the generation model to keep more VRAM free for embeddings.",
-            )
             skip_repo_retrieval = self._should_skip_repo_retrieval(prompt)
             route_features = getattr(getattr(self, "_route_decision", None), "features", {})
             if skip_repo_retrieval and route_features.get("skip_repository_index"):
@@ -2423,6 +2422,7 @@ class AgentRunner:
                     "named file(s); inspect those files directly with read_file before relying on repo retrieval."
                 )
             else:
+                self._emit(callback, "status", "Preparing repository context before loading the generation model.")
                 prior_checkpoint = self.retriever.check_cancelled
                 self.retriever.check_cancelled = self._raise_if_cancelled
                 try:
@@ -2568,7 +2568,9 @@ class AgentRunner:
                         ),
                     }
                 ]
-                messages.extend(self.history[-(HISTORY_TURNS * 2) :])
+                from runtime.session_controls import prompt_history
+
+                messages.extend(prompt_history(self, self.history[-(HISTORY_TURNS * 2) :]))
                 messages.append(
                     {
                         "role": "user",

@@ -6,13 +6,14 @@ import os
 
 from .dense_split_gguf import install as install_gguf
 from .dense_split_gguf import rewrite_launch_command
+from .qwen4_mtp import Qwen4MTP
 
 LLAMA_TAG = "b12992"
 LLAMA_COMMIT = "a274a3948fa5c917d54a3f28fe8af74bca513688"
 
 
 def install(app, *, subdir, revision, shards, sizes, kv_type, kv_bytes_per_token,
-            identifier, sampling, route_profile, preflight):
+            identifier, sampling, route_profile, preflight, embedded_mtp_args=()):
     base = app.base
     temp, p, k, min_prob, repetition, presence = sampling
     original_resolve = base.resolve_gguf_model_path
@@ -45,22 +46,25 @@ def install(app, *, subdir, revision, shards, sizes, kv_type, kv_bytes_per_token
     base.resolve_gguf_model_path = explicit_model_only
     base.fetch_latest_llamacpp_release = pinned_release
 
+    mtp = (Qwen4MTP(base, embedded_mtp_args, model_label=base.DEFAULT_GGUF_MODEL_LABEL)
+           if embedded_mtp_args else None)
     install_gguf(
         app, subdir=subdir, revision=revision, names=shards, sizes=sizes,
         max_context=base.DEFAULT_NUM_CTX, margin_mib=1536, kv_type=kv_type,
         kv_bytes_per_token=kv_bytes_per_token, tag=LLAMA_TAG, preflight=preflight,
         runtime_channel=f"{identifier}-isolated",
+        extra_memory=mtp.extra_memory if mtp else None,
     )
     server = base.LlamaCppServerProcess
     fitted_launch = server._launch_command
 
     def launch(process):
-        return rewrite_launch_command(
-            fitted_launch(process),
-            lambda args: [*args, "--top-k", str(getattr(process.config, "top_k", k)),
-                          "--presence-penalty", str(getattr(process.config, "presence_penalty", presence)),
-                          "--spec-type", "none"],
-        )
+        def append_options(args):
+            spec = mtp.arguments(process.config, args[0]) if mtp else ["--spec-type", "none"]
+            return [*args, "--top-k", str(getattr(process.config, "top_k", k)),
+                    "--presence-penalty", str(getattr(process.config, "presence_penalty", presence)), *spec]
+
+        return rewrite_launch_command(fitted_launch(process), append_options)
 
     def sampling_profile(prompt, selected_route, model_name=None):
         profile = route_profile(prompt, selected_route, model_name)

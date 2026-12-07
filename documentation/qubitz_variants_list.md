@@ -1,6 +1,6 @@
 # Qubitz Variant Catalog
 
-This release includes **59 model launchers**.
+This release includes **61 model launchers**.
 Launch with `AI Agent Qubitz.py` or run a variant directly using the
 project's `.venv/bin/python`. Both require the project-root `runtime/`.
 
@@ -8,7 +8,7 @@ Tiers describe a memory profile, not a fixed number of GPUs. Qubitz uses
 compatible devices visible to the backend and respects explicit device
 restrictions and per-device headroom. The 12 GB profiles share one fitting
 budget across selected GPUs. Available RAM, cache size, and runtime overhead
-determine actual fit. Catalog settings do not establish live model performance. See [context defaults](num_ctx_values.md) and
+determine actual fit. See [context defaults](num_ctx_values.md) and
 [multi-GPU fitting](multiGPU_tier_48gb.md).
 
 ## 12 GB VRAM
@@ -67,6 +67,7 @@ determine actual fit. Catalog settings do not establish live model performance. 
 ## 72 GB VRAM+
 
 - [Devstral-2-123B-Instruct-2512-IQ4_XS](AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.md)
+- [GLM-5.3-Flash-UD-IQ3_XXS](AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ3_XXS.md)
 - [GLM-5.3-Flash-UD-IQ4_XS](AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.md)
 - [Hermes-4-70B-UD-Q4_K_XL](AI_Agent_Qubitz_Hermes-4-70B-UD-Q4_K_XL.md)
 - [Hermes-4.3-36B-Q8_0](hermes_ripple_variants.md)
@@ -77,6 +78,7 @@ determine actual fit. Catalog settings do not establish live model performance. 
 - [Ling-3.2-Air-124B-IQ4_XS](AI_Agent_Qubitz_Ling-3.2-Air-124B-IQ4_XS.md)
 - [Nanbeige4.3-33B-BF16](AI_Agent_Qubitz_Nanbeige4.3-33B-BF16.md)
 - [Nanbeige4.3-33B-Q8_0](AI_Agent_Qubitz_Nanbeige4.3-33B-Q8_0.md)
+- [Ornith-1.5-397B-IQ3_XXS-UD](AI_Agent_Qubitz_Ornith-1.5-397B-IQ3_XXS-UD.md)
 - [Qwen3.8-Flash-Next-125B-A6B-Q4_K_XL](AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-Q4_K_XL.md)
 - [Qwen4-35B-A3B-BF16](AI_Agent_Qubitz_Qwen4-35B-A3B-BF16.md)
 - [Qwen4-35B-A3B-Q8_0](AI_Agent_Qubitz_Qwen4-35B-A3B-Q8_0.md)
