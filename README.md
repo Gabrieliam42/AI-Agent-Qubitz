@@ -59,6 +59,11 @@ four seconds. Interacting with the window or minimizing it cancels the request.
 Set `QUBITZ_START_MAXIMIZED=0` for a normal-sized launch. If input becomes
 unresponsive, note whether it happened before or after the window maximized.
 
+The desktop header includes an independent **N-gram** selector, on by default
+for compatible Qubitz-owned backends. It can speed up repeated text and can
+stay on with MTP when the backend supports the combination. See
+[decoding and session controls](documentation/README.md#decoding-and-session-controls).
+
 ## Models and Files
 
 Use the [variant catalog](documentation/qubitz_variants_list.md) to choose a

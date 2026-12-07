@@ -29,11 +29,15 @@ def model_ready(base_url: str) -> bool:
     """An HTTP listener can be available before its model is loaded."""
     import httpx
 
+    from .startup_progress import report
+
     try:
         response = httpx.get(base_url.rstrip("/") + "/health", timeout=2.0, trust_env=False)
     except httpx.TransportError:
+        report("Waiting for the local llama.cpp backend to respond")
         return False
     if response.status_code == 503:
+        report("llama.cpp reports model loading")
         return False
     response.raise_for_status()
     if response.status_code != 200 or len(response.content) > 8192:
@@ -238,12 +242,27 @@ def install_runtime(app, profile_selector):
                 "build_log": result["runtime_dir"] / "compile/stdout.log", "missing_before": [],
                 "release_tag": RELEASE, "downloaded": result["built"], "built": result["built"]}
 
+    def verified_build(server):
+        process = getattr(server, "process", None)
+        if process is not None and process.poll() is None:
+            found = installed(server.runtime_workspace, profile())
+            if found is not None:
+                try:
+                    active = Path(f"/proc/{process.pid}/exe").resolve(strict=True)
+                    expected = (found[0] / "build/bin/llama-server").resolve(strict=True)
+                except OSError:
+                    return ""
+                if active == expected and process.poll() is None:
+                    return COMMIT
+        return ""
+
     base.llamacpp_runtime_dir = base.llamacpp_native_runtime_dir = runtime_dir
     base.llamacpp_native_server_executable = executable
     base.llamacpp_native_build_log_path = lambda root: runtime_dir(root) / "compile/stdout.log"
     base.llamacpp_native_server_log_path = lambda root: runtime_dir(root) / "llama-server.log"
     base.llamacpp_runtime_missing_files = lambda root: [] if installed(root, profile()) else [str(executable(root))]
     base.resolve_llama_server_executable = resolve
+    base.LlamaCppServerProcess._qubitz_verified_build = verified_build
     base.ensure_project_local_llamacpp_runtime = base.ensure_project_local_native_llamacpp_runtime = prepare
     base._qubitz_ensure_selected_runtime = prepare
     base.QUBITZ_LLAMACPP_RUNTIME_CHANNEL = "glm53-official-isolated"

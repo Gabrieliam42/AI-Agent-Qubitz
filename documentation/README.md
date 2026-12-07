@@ -32,6 +32,7 @@ The project supports private local inference without requiring an API, cloud acc
 - `HARNESS.enc`: runtime harness artifact loaded by variants.
 - `runtime/policy_bundle.json` and `_policy_runtime` binaries: version-bound native harness loader; no user key file is required.
 - `.cache/`: project-local model, llama.cpp, and retrieval caches.
+- `backup/`: local project backups and recovery copies; not shipped.
 
 For a conservative user runtime bundle, retain the normal root launcher (unless launching
 one selected variant directly), the selected public launcher, the complete
@@ -95,6 +96,22 @@ available storage. Depending on the variant, managed files with an unexpected
 size or invalid header are moved aside or rejected without changing the file.
 An explicitly configured model path is not automatically replaced. Cache
 indicators do not establish full file integrity or hardware fit.
+
+## Decoding and Session Controls
+
+**N-gram** is on by default. A compatible llama.cpp backend proposes repeated
+token sequences, then verifies them before returning them. This can speed up
+repeated code or text; it does not guarantee faster tasks or better answers.
+N-gram is independent of **MTP** and can run alongside it when the selected
+backend supports both. If support is not confirmed, Qubitz keeps the existing
+decoding settings. Changing the selection applies on the next compatible owned
+server launch, after any existing owned backend is stopped. An external backend
+is not reconfigured.
+
+**LServer** starts the selected cached model's local backend without sending a
+prompt. Wait for readiness before opening its localhost page. **CompactCtx**
+shortens older assistant replies in the prompt for eligible new requests; it
+does not edit the transcript, recent turns, or workspace memory.
 
 When a request identifies an exact workspace path, Qubitz can read it without a
 repository-wide index. Requests that need broader context use bounded retrieval.
