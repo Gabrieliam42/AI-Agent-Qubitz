@@ -1,8 +1,9 @@
 """Monotonic request observations, independent of model prose and wall clocks."""
 from __future__ import annotations
 
+import asyncio
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 
 _TIMING = ContextVar("qubitz_transport_timing", default=None)
@@ -20,14 +21,33 @@ def request_timings():
 
 def observed(event: str) -> None:
     events = _TIMING.get()
-    if events is not None and event in {"request", "first_data", "response", "error"}:
+    if events is not None and event in {"request", "first_data", "prefill", "decode", "response", "error"}:
         events.setdefault(event, time.perf_counter())
 
 
 def durations(events: dict) -> dict:
     if "request" not in events:
         return {}
-    fields = {"first_data": "first_model_data_seconds", "response": "first_model_response_seconds",
+    fields = {"first_data": "first_transport_frame_seconds", "prefill": "first_prefill_count_seconds",
+              "decode": "first_decode_delta_seconds", "response": "first_complete_model_response_seconds",
               "error": "model_time_to_error_seconds"}
     return {name: round(max(0.0, events[event] - events["request"]), 4)
             for event, name in fields.items() if event in events}
+
+
+async def await_buffered_repair(operation, callback, *, interval: float = 15.0):
+    """Report elapsed waiting without claiming token progress or replaying a request."""
+    if callback is None:
+        return await operation
+    task = asyncio.ensure_future(operation)
+    started = time.monotonic()
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=interval)
+            if not done:
+                with suppress(Exception):
+                    callback("status", f"Waiting for the bounded repair proposal ({time.monotonic() - started:.0f}s elapsed; no patch applied).")
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()

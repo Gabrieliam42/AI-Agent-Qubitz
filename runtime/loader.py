@@ -52,10 +52,14 @@ def initialize_variant(namespace: dict[str, Any], spec: dict[str, Any]) -> None:
     # source must also remain available to traceback and inspect consumers.
     linecache.cache[str(path)] = (len(source.encode("utf-8")), None, source.splitlines(keepends=True), str(path))
     exec(code, namespace, namespace)  # noqa: S102 - trusted project source, not user/model text
+    from .dynamic_context import install_launch_bound
+    from .mtp_controls import install_mtp_defaults
     from .session_controls import install_session_controls
     from .workflow import install_workflow_records
 
     install_workflow_records(namespace["_APP"].base)
+    install_launch_bound(namespace["_APP"].base)
+    install_mtp_defaults(namespace)
     install_session_controls(namespace)
     if ui_initializer is not None:
         ui_initializer(namespace)

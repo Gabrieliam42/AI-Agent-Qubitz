@@ -24,6 +24,13 @@ identity and staged index updates; `dense_split_gguf.py` for GGUF memory fitting
 Tcl/Tk child-environment compatibility; and `startup_progress.py` for checksum
 progress. Keep these modules with the shared source templates.
 
+`embedding_worker.py` and `qwen_gguf_embedding.py` provide the default
+Qwen3-Embedding-0.6B Q8 and Qwen3-Reranker-0.6B Q8 CPU retrieval path. The
+worker uses exact NumPy ranking before reranking the shortlist. Missing pinned
+weights and the project-local CPU backend are prepared only when needed and
+online access is enabled. If semantic setup is unavailable, the application
+can return bounded lexical results and does not switch to BGE automatically.
+
 Also retain `generation_telemetry.py`, `bootstrap.py`, `native_runtime.py`,
 `glm53_loader.patch` and `wsl_driver.py`. These are normal-user dependencies,
 not evaluation tools: they provide shared live/final backend token rates,

@@ -12,12 +12,12 @@ Local-inference Qubitz variant for IBM Granite 4.2 8B imatrix Q6_K.
 - GGUF file: `granite-4.2-8b.i1-Q6_K.gguf`
 - GGUF label: `granite-4.2-8b.i1-Q6_K`
 - Architecture: dense Granite 4.2 reasoning model with tool-calling support
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 
 - Standard single-RTX-3090 24 GB variant with a configured `131072`-token native context ceiling.
-- Maximum output defaults to `8096` tokens, retrieval embeddings stay on CUDA, and llama.cpp uses a `q8_0` KV cache.
+- Maximum output defaults to `8096` tokens, and llama.cpp uses a `q8_0` KV cache. Default semantic retrieval runs on CPU.
 - Uses the shared project llama.cpp runtime and remains independently runnable.
 
 ## Sources

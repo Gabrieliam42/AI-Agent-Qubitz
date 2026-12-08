@@ -12,7 +12,7 @@ Local-inference Qubitz variant for Hypernova 60B 2605 i1 Q5.
 - GGUF repo: `mradermacher/Hypernova-60B-2605-i1-GGUF`
 - GGUF file: `Hypernova-60B-2605.i1-Q5_K_M.gguf`
 - GGUF label: `Hypernova-60B-2605.i1-Q5_K_M`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 
@@ -42,7 +42,7 @@ These are the variant defaults before runtime fitting or user overrides.
 - GGUF label: `Hypernova-60B-2605.i1-Q5_K_M`
 - Requested context ceiling: `131072` tokens; the effective loaded context may be lower when llama.cpp fitting must preserve memory headroom.
 - Default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - This is a multi-GPU placement variant; GPU split, memory reserve and CPU overflow behavior remain variant-specific.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.

@@ -11,7 +11,7 @@ Local-inference Qubitz variant for Qwen 3.8 27B Q4.
 - GGUF repo: `unsloth/Qwen3.8-27B-GGUF`
 - GGUF file: `Qwen3.8-27B-UD-Q4_K_XL.gguf`
 - GGUF label: `Qwen3.8-27B-UD-Q4_K_XL`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 - 24GB-class embedding-enabled Qwen 3.8 comparison variant for coding and MCP/tool tasks.
@@ -64,7 +64,7 @@ These are the variant defaults before runtime fitting or user overrides.
 - GGUF label: `Qwen3.8-27B-UD-Q4_K_XL`
 - Requested context ceiling: `262144` tokens; the effective loaded context may be lower when llama.cpp fitting must preserve memory headroom.
 - Default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - No additional profile-level exception is recorded; model-specific constants and launch logic remain in this variant's launcher.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.

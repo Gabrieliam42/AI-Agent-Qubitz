@@ -11,12 +11,12 @@ Local-inference Qubitz variant for IBM Granite 4.2 30B Q5_K_M.
 - Served alias and GGUF repository: `ibm-granite/granite-4.2-30b-GGUF`
 - GGUF file: `granite-4.2-30b-Q5_K_M.gguf`
 - GGUF label: `Granite-4.2-30B-Q5_K_M`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 
 - Single-RTX-3090 24 GB variant with a configured `131072`-token context ceiling.
-- Maximum output defaults to `8096` tokens, retrieval embeddings stay on CUDA, and llama.cpp uses a `q8_0` KV cache.
+- Maximum output defaults to `8096` tokens, and llama.cpp uses a `q8_0` KV cache. Default semantic retrieval runs on CPU.
 - Uses the shared project llama.cpp runtime and keeps the variant independently runnable.
 
 ## Current Source-Verified Profile
@@ -28,7 +28,7 @@ These are the variant defaults before runtime fitting or user overrides.
 - GGUF label: `Granite-4.2-30B-Q5_K_M`
 - Requested context ceiling: `131072` tokens; the effective loaded context may be lower when llama.cpp fitting must preserve memory headroom.
 - Default maximum output: `8096` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - No additional profile-level exception is recorded; model-specific constants and launch logic remain in this variant's launcher.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.

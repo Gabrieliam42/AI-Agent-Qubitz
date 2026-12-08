@@ -13,7 +13,7 @@ Local-inference Qubitz variant for Moonshot AI Kimi-Linear 48B A3B Instruct i1 Q
 - GGUF file: `Kimi-Linear-48B-A3B-Instruct.i1-Q6_K.gguf`
 - GGUF label: `Kimi-Linear-48B-A3B-Instruct.i1-Q6_K`
 - Architecture: 48B-total, approximately 3B-active MoE with hybrid Kimi Delta Attention and global attention
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 

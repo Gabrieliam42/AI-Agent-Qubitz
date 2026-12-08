@@ -137,6 +137,8 @@ _NON_BEHAVIORAL_COMMAND = re.compile(
 
 def code_behavior_checked(broker, paths: set[str]) -> bool:
     """Credit current saved bytes only for an owned, passing, separate test target."""
+    from runtime.bound_followups import verified_wait
+
     evidence = list(broker._current_turn_evidence())
     workspace = broker.workspace.resolve()
     mutations = {path: digest for item in evidence
@@ -161,12 +163,8 @@ def code_behavior_checked(broker, paths: set[str]) -> bool:
         if not test_target.is_relative_to(workspace) or str(test_target) in mutations:
             continue
         receipt = item.get("execution_receipt") or {}
-        start, end = receipt.get("started") or {}, receipt.get("exit") or {}
         code = item.get("return_code")
-        if (type(code) is not int or not start.get("token") or not start.get("identity")
-                or start["token"] != end.get("token") or start["identity"] != end.get("identity")
-                or end.get("actual_wait") is not True or end.get("tree_verified") is not True
-                or end.get("returncode") != code):
+        if not verified_wait(receipt, code):
             continue
         source = item.get("source_hashes", {})
         bound = {path for path, digest in saved.items() if digest and source.get(path) == digest}
@@ -193,8 +191,10 @@ def scoped_creation_behavior_verified(broker, paths: set[str]) -> bool:
     """Recognize request-supplied behavioral checks without claiming full coverage."""
     saved = current_creations(broker)
     evidence = broker._current_turn_evidence()
-    return any(
-        item.get("tool") == "wrapper_saved_python_diagnostics"
+    checked = {
+        check["path"]
+        for item in evidence for check in item.get("verification_checks", [])
+        if item.get("tool") == "wrapper_saved_python_diagnostics"
         and item.get("turn_id") == broker.turn_id
         and item.get("workspace_generation") == broker.workspace_generation
         and check.get("kind") == "request_behavior"
@@ -203,8 +203,93 @@ def scoped_creation_behavior_verified(broker, paths: set[str]) -> bool:
         and check.get("path") in paths
         and bool(check.get("sha256"))
         and check["sha256"] == saved.get(check["path"])
-        for item in evidence for check in item.get("verification_checks", [])
-    )
+    }
+    return bool(paths) and paths <= checked
+
+
+def scoped_numeric_checks(broker, paths: set[str]) -> int:
+    """Count bounded interpreted checks only for the exact current saved revisions."""
+    from runtime.behavioral_checks import numeric_hashes_current
+
+    if not paths:
+        return 0
+    for item in reversed(broker._current_turn_evidence()):
+        if (item.get("verification_kind") != "bounded_ast_numeric_probe"
+                or item.get("turn_id") != broker.turn_id
+                or item.get("workspace_generation") != broker.workspace_generation):
+            continue
+        hashes = item.get("file_hashes") or {}
+        if paths != set(hashes):
+            continue
+        count = item.get("accepted_cases")
+        if (item.get("success") is True and type(count) is int and count > 0
+                and numeric_hashes_current(broker.workspace, hashes)):
+            return count
+        return 0
+    return 0
+
+
+def focused_bound_text_edit(broker, semantic, referenced_paths=(), *, deferred_rerun: Path | None = None) -> tuple[str, ...]:
+    """Optimize exact text edits only; multi-action or ambiguous turns keep their route."""
+    targets = tuple(sorted(getattr(broker, "transaction_explicit_file_targets", ())))
+    allowed_postconditions = {"changed_files", "tests", "default_behavior_preservation"}
+    if deferred_rerun is not None:
+        allowed_postconditions.update({"entrypoint_executed", "test_command_executed"})
+    if ((deferred_rerun is None and not getattr(broker, "follow_up_repair_prompt", ""))
+            or not 1 <= len(targets) <= 6 or getattr(broker, "creation_targets", ())
+            or not semantic.requested_actions <= {"read", "edit", "create"}
+            or semantic.prohibited_actions.intersection({"tool_use", "read", "edit"})
+            or broker.required_postconditions - allowed_postconditions):
+        return ()
+    workspace = broker.workspace.resolve()
+    text_suffixes = getattr(broker.base, "TEXT_SUFFIXES", ())
+    try:
+        target_paths = {Path(raw) for raw in targets}
+        inspection_paths = target_paths
+        if deferred_rerun is not None:
+            from runtime.prohibition_scope import test_path
+
+            if (deferred_rerun in target_paths or "edit" not in semantic.requested_actions
+                    or "create" in semantic.requested_actions):
+                return ()
+            inspection_paths = target_paths | {deferred_rerun}
+            for action, scope in semantic.scoped_prohibitions:
+                if action not in {"edit", "delete", "move"}:
+                    return ()
+                if scope == "@class:test_files":
+                    if any(test_path(path, workspace) for path in target_paths):
+                        return ()
+                else:
+                    if scope.startswith("@class:"):
+                        return ()
+                    protected = broker.base.resolve_workspace_path(
+                        workspace, scope, allow_missing=True, allow_external=False,
+                    ).resolve()
+                    if any(path.is_relative_to(protected) for path in target_paths):
+                        return ()
+        elif semantic.scoped_prohibitions:
+            return ()
+        if any((workspace / str(path).replace("\\", "/")).resolve() not in inspection_paths for path in referenced_paths):
+            return ()
+        total_size = 0
+        for path in target_paths:
+            if (not path.is_relative_to(workspace) or path.resolve(strict=True) != path
+                    or not path.is_file() or path.suffix.casefold() not in text_suffixes):
+                return ()
+            total_size += path.stat().st_size
+        if total_size > 24_000:
+            return ()
+    except (OSError, RuntimeError, ValueError):
+        return ()
+    return targets
+
+
+def section_first_artifact(prompt: str, suffix: str) -> bool:
+    """Prefer bounded drafting when an explicit artifact has a substantial specification."""
+    paragraphs = re.findall(r"(?m)^\s*(?:[-*]\s+|\d+[.)]\s+)\S", prompt)
+    if len(prompt) >= 1600 or (len(prompt) >= 600 and len(paragraphs) >= 5):
+        return suffix in CODE_SUFFIXES | {".md", ".markdown", ".txt", ".json", ".html", ".htm"}
+    return False
 
 
 def workflow_snapshot(broker, prompt: str) -> dict:

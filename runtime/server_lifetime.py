@@ -48,15 +48,51 @@ $outCopy = $child.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardO
 $errCopy = $child.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
 $identity = @{{pid=$child.Id; creation_ticks=[string]$child.StartTime.ToUniversalTime().Ticks;
  executable=$info.FileName; arguments=$info.Arguments; parent_pid=$PID; owner_token={quote(token)}}}
+$stopFile = Join-Path {quote(directory)} 'shutdown_request.json'
+$shutdownRequested = $false
 try {{
     Write-Receipt 'native_launch.json' $identity
-}} finally {{
+}} catch {{
+    [Console]::Error.WriteLine($_.Exception.Message)
+}}
+try {{
+    while (-not $child.WaitForExit(200)) {{
+        if (-not (Test-Path -LiteralPath $stopFile)) {{ continue }}
+        try {{ $request = Get-Content -LiteralPath $stopFile -Raw | ConvertFrom-Json }}
+        catch {{ continue }}
+        if ($request.owner_token -cne $identity.owner_token) {{ continue }}
+        $shutdownRequested = $true
+        try {{
+            Write-Receipt 'native_stop_ack.json' @{{identity=$identity}}
+        }} catch {{
+            [Console]::Error.WriteLine($_.Exception.Message)
+        }}
+        try {{
+            $child.Kill()
+        }} catch {{
+            if (-not $child.HasExited) {{
+                try {{
+                    Write-Receipt 'native_stop_error.json' @{{identity=$identity; exception=$_.Exception.GetType().FullName}}
+                }} catch {{
+                    [Console]::Error.WriteLine($_.Exception.Message)
+                }}
+            }}
+        }}
+        break
+    }}
     $child.WaitForExit()
     $code = $child.ExitCode
+    Write-Receipt 'native_exit.json' @{{identity=$identity; actual_wait=$true; exit_code=$code;
+        shutdown_requested=$shutdownRequested}}
+}} catch {{
+    Write-Receipt 'native_wait_error.json' @{{identity=$identity; exception=$_.Exception.GetType().FullName}}
+    throw
+}}
+try {{
     [void]$outCopy.GetAwaiter().GetResult()
     [void]$errCopy.GetAwaiter().GetResult()
-    Write-Receipt 'native_exit.json' @{{identity=$identity; actual_wait=$true; exit_code=$code;
-        shutdown_requested=(Test-Path -LiteralPath (Join-Path {quote(directory)} 'shutdown_request.json'))}}
+}} finally {{
+    $child.Dispose()
 }}
 exit $code
 """
@@ -176,7 +212,8 @@ def snapshot(server) -> dict:
     result = {"native_exit": "unknown", "directory": str(directory) if directory else None}
     if directory is not None:
         for name in ("intent.json", "native_launch.json", "native_exit.json", "proxy_launch.json",
-                     "proxy_exit.json", "shutdown_request.json"):
+                     "proxy_exit.json", "shutdown_request.json", "native_stop_ack.json",
+                     "native_stop_error.json", "native_wait_error.json"):
             path = directory / name
             if path.is_file():
                 try:
@@ -190,6 +227,9 @@ def snapshot(server) -> dict:
                 and exit_record.get("identity") == launch and exit_record.get("actual_wait") is True
                 and type(exit_record.get('exit_code')) is int):
             result["native_exit"] = exit_record.get("exit_code")
+        wait_error = result.get("native_wait_error.json", {}).get("value", {})
+        if launch and launch.get("owner_token") == directory.name and wait_error.get("identity") == launch:
+            result["native_wait_error"] = wait_error.get("exception")
         proxy_launch = result.get("proxy_launch.json", {}).get("value")
         proxy_exit = result.get("proxy_exit.json", {}).get("value", {})
         if (proxy_launch and proxy_launch.get("owner_token") == directory.name
@@ -210,6 +250,7 @@ def wait_receipt(server, timeout: float = 2) -> dict:
     deadline = time.monotonic() + timeout
     while True:
         result = snapshot(server)
-        if result.get('native_exit') != 'unknown' or time.monotonic() >= deadline:
+        if (result.get('native_exit') != 'unknown' or result.get("native_wait_error")
+                or result.get("proxy_exit", "unknown") != "unknown" or time.monotonic() >= deadline):
             return result
         time.sleep(0.025)

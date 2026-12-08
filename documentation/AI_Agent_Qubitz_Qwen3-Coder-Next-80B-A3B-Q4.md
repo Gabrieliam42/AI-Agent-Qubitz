@@ -15,7 +15,7 @@ Uses the Qwen3-Next hybrid attention/MoE architecture with 80B total and approxi
 - Alias and repository: `unsloth/Qwen3-Coder-Next-GGUF`.
 - Exact file: `Qwen3-Coder-Next-UD-Q4_K_S.gguf`, a single GGUF, not a shard set.
 - Default cache: `.cache/models/unsloth/Qwen3-Coder-Next-GGUF/`.
-- Embeddings: `BAAI/bge-code-v1`.
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - Requested context ceiling: `262144` tokens; maximum output remains `16384`.
 - Chat sampling: temperature `1.0`, top-p `0.95`, top-k `40`, min-p `0.0`, repeat penalty `1.0`, presence penalty `0.0`.
 - Native non-thinking model: no synthetic thinking mode or hand-replaced chat template is enabled. llama.cpp uses the model's GGUF template and native tool parsing.

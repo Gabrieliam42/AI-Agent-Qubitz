@@ -1,6 +1,8 @@
 """Optional variant-owned MTP selection; never acquire files or mutate the environment."""
 
 import copy as _mtp_copy
+import os
+import re
 import sys as _mtp_sys
 import threading as _mtp_threading
 
@@ -32,6 +34,49 @@ def configured_mtp(base, config, enabled, head_mode=None):
     return candidate
 
 
+def install_mtp_defaults(namespace):
+    app = namespace["_APP"]
+    base = app.base
+    build = app._build_config
+
+    def build_with_defaults(args, workspace):
+        config = build(args, workspace)
+        config.dynamic_context = getattr(args, "dynamic_context", False)
+        if not callable(getattr(base, "qubitz_mtp_status", None)):
+            return config
+        prefix = namespace.get("QWEN38_FLASH_NEXT_TUNING_ENV_PREFIX")
+        if (prefix and prefix + "MTP" in os.environ
+                or getattr(config, "mtp_enabled", None) is not None
+                or getattr(config, "llama_server_path", None)
+                or getattr(config, "model_path", None)):
+            return config
+        if (os.environ.get(getattr(base, "LLAMACPP_SERVER_PATH_ENV_NAME", ""))
+                or os.environ.get(getattr(base, "LLAMACPP_SERVER_URL_ENV_NAME", ""))
+                or base.normalize_base_url(config.server_url) != base.DEFAULT_LLAMACPP_BASE_URL
+                or config.model_name != base.DEFAULT_MODEL):
+            return config
+        try:
+            status = mtp_control_status(base, config)
+            if (not status["supported"] or status["enabled"]
+                    or status.get("speculation_kind", "mtp") != "mtp"):
+                return config
+            choices = status.get("head_modes", {})
+            heads = sorted(choices, key=lambda label: not bool(re.search(r"\bQ8(?:\b|_)", label, re.IGNORECASE)))
+            for mode in ([choices[label] for label in heads] if heads else [None]):
+                try:
+                    candidate = configured_mtp(base, config, True, mode)
+                    selected = mtp_control_status(base, candidate)
+                    if selected["enabled"] and selected.get("default_available", selected["available"]):
+                        return candidate
+                except (ValueError, RuntimeError, OSError):
+                    continue
+        except (ValueError, RuntimeError, OSError):
+            pass
+        return config
+
+    app._build_config = build_with_defaults
+
+
 def reset_mtp_runner(runner, control="MTP"):
     """Do not allow a replacement backend after missing or uncertain owned cleanup."""
     manager = getattr(getattr(runner, "_llm", None), "server_process", None)
@@ -53,6 +98,7 @@ class MTPGuiControl:
         self.selection = getattr(gui.config, "mtp_enabled", None)
         self.head_selection = getattr(gui.config, "mtp_head_mode", None)
         self.ngram_selection = getattr(gui.config, "ngram_enabled", True)
+        self.dynamic_selection = getattr(gui.config, "dynamic_context", False)
         self.original_busy = gui._set_busy
         self.original_close = gui._handle_close
         controls = gui.temperature_entry.master
@@ -76,6 +122,13 @@ class MTPGuiControl:
         )
         self.ngram_selector.pack(side="left", padx=(6, 0))
         self.ngram_selector.bind("<<ComboboxSelected>>", self.change_ngram)
+        gui.ttk.Label(self.group, text="Dynamic ctx").pack(side="left", padx=(12, 0))
+        self.dynamic_variable = gui.tk.StringVar(master=gui.root)
+        self.dynamic_selector = gui.ttk.Combobox(
+            self.group, textvariable=self.dynamic_variable, values=("Off", "On"), width=4, state="readonly",
+        )
+        self.dynamic_selector.pack(side="left", padx=(6, 0))
+        self.dynamic_selector.bind("<<ComboboxSelected>>", self.change_dynamic)
         gui._set_busy = self.set_busy
         gui._handle_close = self.close
         gui.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -90,6 +143,8 @@ class MTPGuiControl:
         self.selector.configure(state="disabled" if mtp_disabled else "readonly")
         self.ngram_variable.set("On" if self.ngram_selection else "Off")
         self.ngram_selector.configure(state="disabled" if disabled else "readonly")
+        self.dynamic_variable.set("On" if self.dynamic_selection else "Off")
+        self.dynamic_selector.configure(state="disabled" if disabled else "readonly")
         choices = status.get("head_modes", {})
         if choices and status["enabled"]:
             self.detail.configure(text="" if status.get("selected_head") else status.get("label", ""))
@@ -111,6 +166,7 @@ class MTPGuiControl:
         # Workspace switches use dataclasses.replace and omit dynamic fields.
         for config in (self.gui.config, self.gui.agent.config):
             config.ngram_enabled = self.ngram_selection
+            config.dynamic_context = self.dynamic_selection
             if self.selection is not None:
                 config.mtp_enabled = self.selection
                 if self.head_selection is not None:
@@ -157,6 +213,15 @@ class MTPGuiControl:
         candidate = _mtp_copy.copy(self.gui.config)
         candidate.ngram_enabled = enabled
         self.begin("N-gram", candidate)
+
+    def change_dynamic(self, _event=None):
+        enabled = self.dynamic_variable.get() == "On"
+        if self.change_blocked() or enabled == self.dynamic_selection:
+            self.refresh()
+            return
+        candidate = _mtp_copy.copy(self.gui.config)
+        candidate.dynamic_context = enabled
+        self.begin("Dynamic context", candidate)
 
     def begin(self, control, candidate):
         gui = self.gui
@@ -212,7 +277,10 @@ class MTPGuiControl:
             self.head_selection = getattr(gui.config, "mtp_head_mode", None)
             gui._qubitz_mtp_cleanup_receipt = state["cleanup"]
         else:
-            self.ngram_selection = state["config"].ngram_enabled
+            if control == "N-gram":
+                self.ngram_selection = state["config"].ngram_enabled
+            else:
+                self.dynamic_selection = state["config"].dynamic_context
             self.sync()
         self.transition = None
         gui._qubitz_workspace_transition = None
@@ -224,9 +292,12 @@ class MTPGuiControl:
             status = mtp_control_status(self.base, gui.config)
             label = status.get("label", "On") if self.selection else "Off"
             message = f"MTP {label} selected. Backend starts on the next task; transcript retained."
-        else:
+        elif control == "N-gram":
             label = "On" if self.ngram_selection else "Off"
             message = f"N-gram {label} selected for the next compatible owned backend launch."
+        else:
+            label = "On" if self.dynamic_selection else "Off"
+            message = f"Dynamic context {label} selected for the next owned backend launch."
         gui._append_transcript("status", message)
 
     def close(self):

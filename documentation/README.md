@@ -52,7 +52,8 @@ and caches are not shipped in Git. Keep the published runtime package together.
   fitting budget across the selected devices, not 12 GiB per card. Tiers do not
   prescribe a fixed card count. CPU offload still needs sufficient system RAM.
 - Smaller VRAM profiles are available for compact models. A configured context limit is not a guarantee that every model or workload fits in memory.
-- GPU inference uses the project-managed llama.cpp GGUF runtime and CUDA retrieval/embedding stack where supported.
+- GPU generation uses the project-managed llama.cpp GGUF runtime. Default
+  semantic retrieval uses a separate CPU embedding and reranking pair.
 - GPU selection, context limits, and runtime flags vary by model. More GPUs can increase available memory but do not guarantee higher throughput.
 
 ## Dependencies
@@ -113,13 +114,25 @@ prompt. Wait for readiness before opening its localhost page. **CompactCtx**
 shortens older assistant replies in the prompt for eligible new requests; it
 does not edit the transcript, recent turns, or workspace memory.
 
+## Repository Retrieval
+
 When a request identifies an exact workspace path, Qubitz can read it without a
 repository-wide index. Requests that need broader context use bounded retrieval.
 Reads past the end of a file report its last line instead of returning a
 nonexistent range.
-GPU embedding and FAISS index placement are separate decisions; a CUDA-capable
-backend does not mean every retrieval step runs on every GPU. A limit or fallback
-is not proof that the workspace was searched exhaustively.
+For semantic ranking, Qubitz defaults to
+[Qwen3-Embedding-0.6B Q8](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/blob/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf)
+and [Qwen3-Reranker-0.6B Q8](https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/blob/a02f48bb4f057028298c21fa033da2b30d7742d5/qwen3-reranker-0.6b-q8_0.gguf).
+They run in an isolated CPU worker using exact vector search, not CUDA
+FAISS/cuVS. The reranker scores only the bounded candidate shortlist. The first
+online semantic lookup downloads missing pinned weights and, if needed, a
+project-local CPU backend. With Offline selected or setup unavailable, Qubitz
+can still use cached assets or return bounded lexical results. Exact-path
+lookups do not need the pair. A limited search is not exhaustive.
+
+To select an already cached BGE model instead, pass
+`--embed-model BAAI/bge-code-v1` when launching a variant. This defaults to
+CPU and never downloads BGE files automatically.
 
 ## Run a Project Workflow
 

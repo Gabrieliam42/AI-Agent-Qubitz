@@ -13,7 +13,7 @@ Local-inference Qubitz variant for Ai2 SERA-32B i1 Q5_K_S.
 - GGUF file: `SERA-32B.i1-Q5_K_S.gguf`
 - GGUF label: `SERA-32B.i1-Q5_K_S`
 - Architecture: dense Qwen3, fine-tuned as a repository coding agent
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 

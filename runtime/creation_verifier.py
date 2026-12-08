@@ -11,6 +11,7 @@ import math
 import re
 import subprocess
 import sys
+import traceback
 from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
@@ -140,23 +141,37 @@ def _run_request_behavior(target: Path, source: bytes, raw_cases: str) -> None:
     # Import the saved implementation without its script-only entrypoint.
     module = _execute(target, source, [], as_main=False)
     checks = 0
+    failures = []
     for index, case in enumerate(cases, 1):
-        if "function" in case:
-            name = case["function"]
-            result = vars(module)[name](*case.get("args", []))
-            if not _matches_expected(result, case["expect"]):
-                raise ValueError(f"Case {index}: {name} returned an unexpected value or type")
-            checks += 1
-            continue
-        instance = vars(module)[case["class"]](*case.get("args", []))
-        for position, step in enumerate(case["steps"], 1):
-            name = step["method"]
-            result = getattr(instance, name)(*step.get("args", []))
-            if "expect" not in step:
+        position = None
+        name = case.get("function") or case["class"]
+        try:
+            if "function" in case:
+                result = vars(module)[name](*case.get("args", []))
+                if not _matches_expected(result, case["expect"]):
+                    failures.append(f"Case {index}: {name} returned an unexpected value or type")
+                else:
+                    checks += 1
                 continue
-            if not _matches_expected(result, step["expect"]):
-                raise ValueError(f"Case {index}, step {position}: {name} returned an unexpected value or type")
-            checks += 1
+            instance = vars(module)[name](*case.get("args", []))
+            for position, step in enumerate(case["steps"], 1):
+                name = step["method"]
+                result = getattr(instance, name)(*step.get("args", []))
+                if "expect" not in step:
+                    continue
+                if not _matches_expected(result, step["expect"]):
+                    failures.append(f"Case {index}, step {position}: {name} returned an unexpected value or type")
+                    break  # Later steps may depend on the failed state.
+                checks += 1
+        except Exception as exc:  # noqa: BLE001 - record an artifact failure without skipping independent cases
+            step_label = f", step {position}" if position is not None else ""
+            frames = [frame for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(target)]
+            location = f'\n  File "{target}", line {frames[-1].lineno}, in {frames[-1].name}' if frames else ""
+            detail = " ".join(str(exc).split())[:100]
+            failures.append(f"Case {index}{step_label}: {name} raised {type(exc).__name__}: {detail}{location}")
+    if failures:
+        bounded = "\n".join(failures[:5])[:1600]
+        raise ValueError(f"{len(failures)} request behavior case(s) failed:\n{bounded}")
     print(_BEHAVIOR_MARKER + str(checks))
 
 
@@ -521,6 +536,11 @@ async def verify_saved_python_turn(runner, prompt, callback, *, select_python, c
     if (failures and all(item["status"] in {"passed", "failed"} for item in checks)
             and permitted() and progress is not None and progress.reserve_recovery("verification_correction")):
         feedback = "\n".join(f"{item['kind']}: {item['reason']}" for item in failures)[-4000:]
+        if callback is not None:
+            summary = "; ".join(
+                f"{item['kind'].replace('_', ' ')}: {item['reason'][-360:]}" for item in failures
+            )
+            callback("status", f"Saved-code verification failed for {target.name}: {summary[:1000]}")
         checkpoint = len(broker.evidence)
         corrected = await repair(str(target), digest, feedback)
         new_digest = current_creations(broker).get(str(target))

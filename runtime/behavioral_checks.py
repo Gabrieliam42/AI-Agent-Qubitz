@@ -34,26 +34,14 @@ def scalar(value: Any) -> Any:
     return value
 
 
-def _main_example(node: ast.AST, names: set[str]) -> bool:
-    if not (isinstance(node, ast.If) and not node.orelse and isinstance(node.test, ast.Compare)
+def _main_example(node: ast.AST) -> bool:
+    # This interpreter never evaluates module-level nodes; only an exact guard
+    # with no import-time alternative may be ignored.
+    return (isinstance(node, ast.If) and not node.orelse and isinstance(node.test, ast.Compare)
             and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
             and len(node.test.ops) == len(node.test.comparators) == 1
             and isinstance(node.test.ops[0], ast.Eq) and isinstance(node.test.comparators[0], ast.Constant)
-            and node.test.comparators[0].value == "__main__" and node.body):
-        return False
-    for statement in node.body:
-        if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)):
-            return False
-        call = statement.value
-        if not (isinstance(call.func, ast.Name) and call.func.id == "print" and not call.keywords and call.args):
-            return False
-        for argument in call.args:
-            if not (isinstance(argument, ast.Call) and isinstance(argument.func, ast.Name)
-                    and argument.func.id in names and not argument.keywords
-                    and all(isinstance(value, ast.Constant) and type(value.value) in {int, float}
-                            for value in argument.args)):
-                return False
-    return True
+            and node.test.comparators[0].value == "__main__")
 
 
 def functions(source: str) -> dict[str, ast.FunctionDef]:
@@ -67,7 +55,7 @@ def functions(source: str) -> dict[str, ast.FunctionDef]:
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue
         # Inspect only pure definitions; a narrowly recognized example is never executed.
-        if _main_example(node, set(result)):
+        if _main_example(node):
             continue
         if not isinstance(node, ast.FunctionDef) or node.name in result or node.name in EXCEPTIONS | {"__name__", "print"}:
             raise ValueError("Module-level effects, imports, classes, duplicate definitions and shadowed exceptions are unsupported")
@@ -357,7 +345,7 @@ def numeric_hashes_current(workspace: Path, hashes: dict[str, str]) -> bool:
         return False
 
 
-async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: bool, decode):
+async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: bool, decode, creation=False):
     """Hash-bound scalar checks with at most one shared-budget proposal correction."""
     broker = runner._tool_permission_broker
     progress = getattr(broker, "action_progress", None)
@@ -374,9 +362,16 @@ async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: 
     if explicit_tests or progress is None or not permitted():
         return None
     runner._raise_if_cancelled()
-    hashes = dict(broker.transaction_changed_hashes)
+    from runtime.workflow import current_creations
+
+    def saved_hashes():
+        return current_creations(broker) if creation else dict(broker.transaction_changed_hashes)
+
+    hashes = saved_hashes()
     original_turn, original_generation = broker.turn_id, broker.workspace_generation
-    if not 1 <= len(hashes) <= 6 or not progress.reserve_recovery("verification"):
+    if not 1 <= len(hashes) <= (1 if creation else 6) or any(Path(path).suffix.lower() != ".py" for path in hashes):
+        return None
+    if not progress.reserve_recovery("verification"):
         return None
     sources, contracts = {}, {}
     cases: list[dict] = []
@@ -386,13 +381,13 @@ async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: 
 
     def unchanged():
         return (broker.turn_id == original_turn and broker.workspace_generation == original_generation
-                and broker.transaction_changed_hashes == hashes and permitted()
+                and saved_hashes() == hashes and permitted()
                 and numeric_hashes_current(runner.workspace, hashes))
 
     def record(success, reason="", error=None):
         broker.evidence.append({
             "turn_id": original_turn, "tool": "wrapper_bounded_numeric_probe", "success": success,
-            "categories": ["tests"] if success else [], "workspace_generation": original_generation,
+            "categories": ["tests"] if success and not creation else [], "workspace_generation": original_generation,
             "verification_kind": "bounded_ast_numeric_probe", "file_hashes": hashes,
             "checks": cases, "case_results": case_results, "attempts": attempts, "phase": phase,
             "outcome": ("passed_bounded_checks" if success else "backend_error"
@@ -416,7 +411,7 @@ async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: 
             if target.suffix.casefold() != ".py":
                 raise ValueError("Only exact committed Python targets are supported")
             current = decode(target.read_bytes(), str(target))[0]
-            original = broker.transaction_originals.get(path, {}).get("data")
+            original = b"" if creation else broker.transaction_originals.get(path, {}).get("data")
             if not isinstance(original, bytes):
                 raise TypeError("Original source snapshot is unavailable")
             before = decode(original, str(target))[0]
@@ -506,11 +501,11 @@ async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: 
         if not unchanged():
             raise ValueError("Verification authority or committed file state changed")
         record(True)
-        return True, (f"Saved edits passed {len(case_results)} bounded numeric behavioral checks by AST interpretation. "
+        return True, (f"The saved code passed {len(case_results)} bounded numeric behavioral checks by AST interpretation. "
                       "No module was executed; this is not a full test suite or universal behavior proof.")
     except (OSError, ValueError, SyntaxError, TypeError, RuntimeError) as exc:
         runner._raise_if_cancelled()
-        if isinstance(exc, StructuredBackendError):
+        if isinstance(exc, StructuredBackendError) and not creation:
             record(False, str(exc), exc)
             raise
         if isinstance(exc, StructuredResponseError):

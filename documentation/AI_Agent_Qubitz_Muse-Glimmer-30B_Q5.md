@@ -11,7 +11,7 @@ Local-inference Qubitz variant for Muse Glimmer 30B Q5.
 - GGUF repo: `unsloth/Muse-Glimmer-30B-GGUF`
 - GGUF file: `Muse-Glimmer-30B-UD-Q5_K_XL.gguf`
 - GGUF label: `Muse-Glimmer-30B-UD-Q5_K_XL`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 - Uses shared Qubitz runtime source without importing another variant's mutable module.
@@ -34,7 +34,7 @@ These are the variant defaults before runtime fitting or user overrides.
 - GGUF label: `Muse-Glimmer-30B-UD-Q5_K_XL`
 - Requested context ceiling: `131072` tokens; the effective loaded context may be lower when llama.cpp fitting must preserve memory headroom.
 - Default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - No additional profile-level exception is recorded; model-specific constants and launch logic remain in this variant's launcher.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.

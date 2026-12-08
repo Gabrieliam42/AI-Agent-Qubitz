@@ -11,7 +11,7 @@ Local-inference Qubitz variant for Gemma 4 31B IT QAT Q4.
 - GGUF repo: `unsloth/gemma-4-31B-it-qat-GGUF`
 - GGUF file: `gemma-4-31B-it-qat-UD-Q4_K_XL.gguf`
 - GGUF label: `Unsloth-Gemma-4-31B-It-QAT-UD-Q4_K_XL`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 - 24GB-class embedding-enabled variant for comparing Gemma behavior on coding and MCP/tool tasks.
@@ -65,7 +65,7 @@ These are the variant defaults before runtime fitting or user overrides.
 - GGUF label: `Unsloth-Gemma-4-31B-It-QAT-UD-Q4_K_XL`
 - Requested context ceiling: `262144` tokens; the effective loaded context may be lower when llama.cpp fitting must preserve memory headroom.
 - Default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - This variant uses the shared project llama.cpp runtime unless its script-level model compatibility logic selects another runtime.
 - The GUI performs model prewarm after startup as a variant-specific latency optimization.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.

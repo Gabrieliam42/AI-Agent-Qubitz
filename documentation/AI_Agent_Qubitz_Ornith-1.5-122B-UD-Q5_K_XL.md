@@ -11,7 +11,7 @@ The normal launcher is `variants/AI_Agent_Qubitz_Ornith-1.5-122B-UD-Q5_K_XL.py` 
 - Model alias and repository: `unsloth/Ornith-1.5-122B-GGUF`.
 - Quantization directory: `UD-Q5_K_XL`.
 - Launch file: `Ornith-1.5-122B-UD-Q5_K_XL-00001-of-00003.gguf`; both remaining siblings are required.
-- Embedding model: `BAAI/bge-code-v1`. Text and tool use only; vision projector and speculative/MTP execution are not enabled.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`. Text and tool use only; vision projector and speculative/MTP execution are not enabled.
 
 ## Memory And Context
 

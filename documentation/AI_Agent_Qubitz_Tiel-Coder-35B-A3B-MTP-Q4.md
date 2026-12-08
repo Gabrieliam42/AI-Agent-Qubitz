@@ -12,7 +12,7 @@ Local-inference Qubitz variant for Tiel-Coder 35B-A3B MTP UD-Q4_K_XL.
 - GGUF file: `Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL.gguf`
 - GGUF label: `Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL`
 - Architecture: Ornith-1.5/Qwen3.5-family 35B-total, approximately 3B-active mixture of experts
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 
