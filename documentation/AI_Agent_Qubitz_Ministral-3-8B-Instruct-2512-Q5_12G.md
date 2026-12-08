@@ -9,7 +9,7 @@ The launcher is `variants/AI_Agent_Qubitz_Ministral-3-8B-Instruct-2512-Q5_12G.py
 - GGUF file: `Ministral-3-8B-Instruct-2512-Q5_K_M.gguf`
 - Default weight cache: `.cache/models/mistralai/Ministral-3-8B-Instruct-2512-GGUF/Ministral-3-8B-Instruct-2512-Q5_K_M.gguf`
 - GGUF label: `Ministral-3-8B-Instruct-2512-Q5_K_M`
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - Requested context ceiling: `262144` tokens.
 - Default maximum output: `16384` tokens.
 

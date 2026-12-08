@@ -9,7 +9,7 @@ The launcher is `variants/AI_Agent_Qubitz_Gemma-4-12B-IT-Q4_12G.py`, copied from
 - GGUF file: `gemma-4-12b-it-Q4_K_M.gguf`
 - Default weight cache: `.cache/models/unsloth/gemma-4-12b-it-GGUF/gemma-4-12b-it-Q4_K_M.gguf`
 - GGUF label: `gemma-4-12b-it-Q4_K_M`
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - Requested context ceiling: `262144` tokens.
 - Default maximum output: `16384` tokens.
 

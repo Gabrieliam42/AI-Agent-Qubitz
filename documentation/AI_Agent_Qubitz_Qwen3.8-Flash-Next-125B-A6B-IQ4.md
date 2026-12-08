@@ -18,7 +18,7 @@ is also available in the 72 GB VRAM+ tier.
 - Launch shard: `Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf`
 - Required siblings: shards `00002-of-00003` and `00003-of-00003`
 - GGUF label: `Qwen3.8-Flash-Next-125B-A6B-UD-IQ4_XS`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 

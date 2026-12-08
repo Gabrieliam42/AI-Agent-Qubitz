@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from collections import deque
 from collections.abc import Callable
@@ -156,9 +157,11 @@ def backend_supports_prompt_progress(settings: Any, build: str) -> bool:
         return True
     # These source-verified builds implement return_progress, but /props only
     # serializes sampling metrics and omits that flag.
-    return any(part in {"6fcaa16f", "6fcaa16f4b360649933a54d1f91ad40ed35c0e11",
-                         "b1b770d9", "b1b770d90d94cad9e9ea5b993bdbc383a522fb28"}
-               for part in build.lower().replace("(", " ").replace(")", " ").replace("-", " ").split())
+    supported_commits = ("6fcaa16f4b360649933a54d1f91ad40ed35c0e11",
+                         "b1b770d90d94cad9e9ea5b993bdbc383a522fb28")
+    parts = re.split(r"[\s()-]+", build.lower())
+    return any(re.fullmatch(r"[a-f0-9]{8,40}", part) and any(commit.startswith(part) for commit in supported_commits)
+               for part in parts)
 
 
 def prompt_progress(event: Any) -> tuple[int, int] | None:

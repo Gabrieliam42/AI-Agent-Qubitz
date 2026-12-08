@@ -38,6 +38,12 @@ without loading a model. It reports the handoff separately from verified tabs.
 Model weights, downloaded runtimes, indexes, and other caches are stored under
 the project root and are not shipped in Git.
 
+Semantic retrieval defaults to Qwen3-Embedding-0.6B Q8 and
+Qwen3-Reranker-0.6B Q8 on CPU, independent of GPU model generation. Qubitz
+downloads missing retrieval assets on the first online lookup that needs them
+(about 1.28 GB for both GGUF files). Exact-file requests do not need those
+downloads. BGE is an optional cache-only override.
+
 ## Launch
 
 From the project root in WSL, using the prepared environment:

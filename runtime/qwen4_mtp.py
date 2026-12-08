@@ -58,10 +58,19 @@ class Qwen4MTP:
 
     def status(self, config):
         enabled = getattr(config, "mtp_enabled", False) is True
+        cached = self.head is None
+        if self.head and enabled:
+            root = self.base.config_runtime_workspace(config)
+            path = root / ".cache" / "models" / self.base.DEFAULT_HF_GGUF_REPO_ID / self.head.subdirectory / self.head.filename
+            try:
+                cached = path.is_file() and path.stat().st_size == self.head.size
+            except OSError:
+                cached = False
         label = self.head_label if self.head else "embedded head"
         detail = (f"On automatically prepares the pinned {label} at the next backend startup."
                   if self.head else "On uses the embedded MTP head; no additional model download is needed.")
         return {"supported": True, "enabled": enabled, "available": True,
+                "default_available": cached, "speculation_kind": self.speculation_label.casefold(),
                 "mode": "native" if enabled else "off", "label": label if enabled else "default off", "detail": detail}
 
     @staticmethod

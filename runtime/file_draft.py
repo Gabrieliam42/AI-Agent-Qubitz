@@ -129,15 +129,21 @@ def _emit(path: Path, state: str, text: str = "", *, capture_limited: bool = Fal
 class StreamDraft:
     def __init__(self, broker):
         self.broker = broker
+        self.receiving_file = False
         self.next_update = {}
         self.last_preview = {}
 
     def update(self, index: int, function: dict) -> None:
-        if not file_drafts_enabled() or self.broker is None or not 0 <= index < _MAX_PATHS:
+        if self.broker is None or not 0 <= index < _MAX_PATHS:
             return
         field = _TOOL_FIELDS.get(function.get("name"))
         raw = function["arguments"]
-        if not field:
+        if not field or not raw:
+            return
+        if not self.receiving_file:
+            self.receiving_file = True
+            phase("Receiving file tool call (not saved)")
+        if not file_drafts_enabled():
             return
         now = time.monotonic()
         if now < self.next_update.get(index, 0):
@@ -151,7 +157,6 @@ class StreamDraft:
             preview = (path, content[:_MAX_DRAFT_TEXT], limited)
             if preview != self.last_preview.get(index):
                 self.last_preview[index] = preview
-                phase("Drafting file change")
                 _emit(path, "Not saved (draft)", preview[1], capture_limited=limited)
 
 

@@ -25,6 +25,6 @@ The normal launcher is `variants/AI_Agent_Qubitz_Ling-3.0-Flash-124B-A5.1B-Q5.py
 - Model alias and GGUF repository: `AtomicChat/Ling-3.0-flash-GGUF`.
 - Launch shard: `Ling-3.0-flash-AD-Q5_K_M-00001-of-00002.gguf`; both shards are required. Profile label: `Ling-3.0-flash-124B-A5.1B-AD-Q5_K_M`.
 - Requested context ceiling: `262144` tokens; default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - Uses isolated `AtomicBot-ai/atomic-llama-cpp-turboquant` `b10269-1.6.0`, automatic multi-GPU layer fitting, a `131072` fit minimum, and `q4_0` K/V cache; profile records no MTP draft or background prewarm. The earlier two-GPU observation above remains historical evidence, not a fixed device-count requirement.
 - This profile block reflects source metadata. The live observation above establishes Windows startup and effective context, not task correctness or performance baselines.

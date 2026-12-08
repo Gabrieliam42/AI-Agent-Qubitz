@@ -11,7 +11,7 @@ Local-inference Qubitz variant for Cohere North Mini Code 1.0 30B-A3B Q4.
 - GGUF repo: `unsloth/North-Mini-Code-1.0-GGUF`
 - GGUF file: `North-Mini-Code-1.0-UD-Q4_K_XL.gguf`
 - GGUF label: `North-Mini-Code-1.0-30B-A3B-UD-Q4_K_XL`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 - 24GB-class embedding-enabled variant for coding, repository, and MCP/tool tasks.
@@ -66,7 +66,7 @@ These are the variant defaults before runtime fitting or user overrides.
 - GGUF label: `North-Mini-Code-1.0-30B-A3B-UD-Q4_K_XL`
 - Requested context ceiling: `262144` tokens; the effective loaded context may be lower when llama.cpp fitting must preserve memory headroom.
 - Default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - This variant uses its own isolated llama.cpp runtime selected by the script.
 - North Mini retains its model-specific cohere2moe runtime and must not be synchronized to generic runtime settings.
 - All variants now include the common exact named-file operation route for explicit create, edit, copy, rename/move, and delete requests, with operation-specific verification; the model and hardware-specific sections remain in each launcher.

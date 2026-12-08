@@ -22,7 +22,7 @@ Qubitz variant for `unsloth/gpt-oss-120b-GGUF`.
 - Model alias and GGUF repository: `unsloth/gpt-oss-120b-GGUF`.
 - GGUF file and label: `gpt-oss-120b-F16.gguf` / `gpt-oss-120b-F16`.
 - Requested context ceiling: `131072` tokens; default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - Requires CUDA devices `0` and `1`; uses llama.cpp layer splitting and fitting with a 1536 MiB reserve per GPU and `32768` fit-context setting. Model-weight overflow remains in system RAM. It uses the shared runtime, with no MTP draft and no background prewarm.
 - The F16 GGUF is not a higher-fidelity all-F16 expert checkpoint: GPT-OSS expert weights are natively MXFP4.
 - This profile block reflects current source metadata; live download, dual-GPU placement, effective context, and generation quality require runtime verification.

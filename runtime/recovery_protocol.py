@@ -1,6 +1,7 @@
 """Pre-dispatch validation only; never grants tool authority or replays requests."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -15,20 +16,79 @@ class ConnectionUnavailable(RuntimeError):
     """All attempted connections failed before a request could be accepted."""
 
 
-def snapshot_proposal_schema(snapshots: dict[str, str], max_replacements: int = 32) -> dict:
+def traceback_repair_excerpt(content: str, target: Path, failure: str) -> tuple[tuple[int, int], str] | None:
+    """Show a faulting Python definition and its direct module dependencies, or use the full snapshot."""
+    if any(ch in content for ch in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+        return None  # AST and snapshot line numbering must agree.
+    if (failure.count("Traceback (most recent call last):") > 1
+            or len(re.findall(r"(?m)^Case [0-9]+\b", failure)) > 1):
+        return None  # Multiple traces can require disjoint repairs.
+    frames = re.findall(r'(?m)^[ \t]+File "([^"\r\n]+)", line ([1-9][0-9]{0,5})(?:,|$)', failure)
+    line_numbers = [int(line) for path, line in frames if path in {str(target), target.as_posix()}]
+    if not line_numbers:
+        return None
+    lines = content.splitlines(keepends=True)
+    if any(line > len(lines) for line in line_numbers):
+        return None
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    unit = next((node for node in tree.body if isinstance(node, definitions)
+                 and node.lineno <= line_numbers[-1] <= node.end_lineno), None)
+    if unit is None:
+        return None
+    names = {node.id for node in ast.walk(unit) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+
+    def bounds(node):
+        first = min((item.lineno for item in getattr(node, "decorator_list", ())), default=node.lineno)
+        return first, node.end_lineno
+
+    def numbered(node):
+        start, end = bounds(node)
+        return "".join(f"{number}: {lines[number - 1]}" for number in range(start, end + 1)).rstrip("\r\n")
+
+    def binds(node):
+        if isinstance(node, definitions):
+            return {node.name}
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return {item.asname or item.name.split(".")[0] for item in node.names}
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else ()
+        return {name.id for target in targets for name in ast.walk(target)
+                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)}
+
+    editable = numbered(unit)
+    dependencies = [numbered(node) for node in tree.body if node is not unit and names.intersection(binds(node))]
+    excerpt = "Editable traceback definition (original line numbers):\n" + editable
+    if dependencies:
+        excerpt += "\n\nRead-only referenced definitions:\n" + "\n\n".join(dependencies)
+    if len(excerpt) > min(8_000, len(content) - 512):
+        return None
+    return bounds(unit), excerpt
+
+
+def snapshot_proposal_schema(snapshots: dict[str, str], max_replacements: int = 32,
+                             *, line_bounds: dict[str, tuple[int, int]] | None = None) -> dict:
     """Constrain each path to its own original snapshot, not another file's bounds."""
     if not isinstance(snapshots, dict) or not 1 <= len(snapshots) <= 6:
         raise ValueError("One to six exact snapshot targets are required")
     if type(max_replacements) is not int or not 1 <= max_replacements <= 32:
         raise ValueError("Invalid snapshot replacement budget")
+    line_bounds = line_bounds or {}
+    if not line_bounds.keys() <= snapshots.keys():
+        raise ValueError("Line bounds require an exact snapshot target")
     branches = []
     for path, content in sorted(snapshots.items()):
         if not isinstance(path, str) or not path or not isinstance(content, str) or not content:
             raise ValueError("Every snapshot target requires a path and nonempty original text")
         lines = len(content.splitlines(keepends=True))
+        start, end = line_bounds.get(path, (1, lines))
+        if type(start) is not int or type(end) is not int or not 1 <= start <= end <= lines:
+            raise ValueError("Invalid bounded snapshot region")
         span = {"type": "object", "properties": {
-            "start_line": {"type": "integer", "minimum": 1, "maximum": lines},
-            "end_line": {"type": "integer", "minimum": 1, "maximum": lines},
+            "start_line": {"type": "integer", "minimum": start, "maximum": end},
+            "end_line": {"type": "integer", "minimum": start, "maximum": end},
             # Independent subrules avoid a single 24,000-fold grammar expansion.
             # Both encodings describe the same bounded replacement text.
             "new_text": {"anyOf": [

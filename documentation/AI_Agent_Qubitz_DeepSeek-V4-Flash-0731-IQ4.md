@@ -18,7 +18,7 @@ Local-inference Qubitz variant for DeepSeek-V4-Flash-0731 UD-IQ4_XS.
 - GGUF directory: `UD-IQ4_XS`
 - Launch shard: `DeepSeek-V4-Flash-0731-UD-IQ4_XS-00001-of-00004.gguf`
 - Required siblings: shards `00002-of-00004` through `00004-of-00004`
-- Embeddings: `BAAI/bge-code-v1`
+- Embeddings: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`
 
 ## Runtime
 
@@ -47,7 +47,7 @@ Local-inference Qubitz variant for DeepSeek-V4-Flash-0731 UD-IQ4_XS.
 - Model alias and GGUF repository: `unsloth/DeepSeek-V4-Flash-0731-GGUF`.
 - Launch shard: `DeepSeek-V4-Flash-0731-UD-IQ4_XS-00001-of-00004.gguf`; all four shards are required.
 - Requested context ceiling: `262144` tokens; default maximum output: `16384` tokens.
-- Embedding model: `BAAI/bge-code-v1`.
+- Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
 - Uses isolated llama.cpp `b10982`, automatic multi-GPU layer fitting, a `131072` fit minimum, and `f16` K/V cache. There is no embedded MTP head or background prewarm; the optional DSpark BF16 draft is separate.
 - This profile block reflects current source metadata; live download, load, effective context, and quality still require runtime verification.
 

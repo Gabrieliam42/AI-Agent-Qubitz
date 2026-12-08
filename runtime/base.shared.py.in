@@ -250,11 +250,12 @@ class BGECodeEmbedder:
     ) -> None:
         self.workspace = workspace
         self.model_name = model_name
-        self.requested_device = device.lower()
+        legacy_bge = model_name.strip().casefold() == "baai/bge-code-v1"
+        self.requested_device = "cpu" if legacy_bge and device.lower() == "auto" else device.lower()
         self.min_free_vram_bytes = gib_to_bytes(min_free_vram_gib)
         self.reserve_vram_bytes = gib_to_bytes(reserve_vram_gib)
         self.device = "cpu"
-        self.local_files_only = local_files_only
+        self.local_files_only = local_files_only or legacy_bge
         self.progress_callback = progress_callback
         self.hf_cache_dir = self.workspace / ".cache" / "huggingface"
         self._loaded = False
@@ -335,6 +336,8 @@ class BGECodeEmbedder:
         return auto_model_cls.from_pretrained(self.model_name, **load_kwargs)
 
     def _download_missing_embedder_files(self) -> None:
+        if self.local_files_only:
+            raise RuntimeError(f"Automatic downloads are disabled for {self.model_name} in local-cache-only mode.")
         cache_dir = str(self.hf_cache_dir)
         cache_rel = relative_path(self.hf_cache_dir, self.workspace)
         self._report(
@@ -423,6 +426,10 @@ class BGECodeEmbedder:
                 self._device_selection_reason = "CUDA restore failed"
                 self._report_device_status()
                 return
+        from runtime.qwen_gguf_embedding import MODEL, PAIRED_MODEL
+
+        if self.model_name in {MODEL, PAIRED_MODEL}:
+            raise RuntimeError("The Qwen GGUF retrieval profile requires the isolated semantic ranking worker.")
         configure_project_environment(self.workspace)
         import torch
         import torch.nn.functional as torch_f
@@ -589,6 +596,7 @@ class BGECodeEmbedder:
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:base:129c4be0ad9d9609> module/FunctionDef:parse_args:0/Expr:Expr:6
     parser.add_argument("--num-ctx", type=int, default=DEFAULT_NUM_CTX, help="Context window to request for each chat call.")
+    parser.add_argument("--dynamic-context", action="store_true", help="Size and grow the owned model context within the variant limit.")
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:base:14676843b5207fd5> module/Assign:Name(id='DEFAULT_CHAT_MIN_P', ctx=Store()):0
 DEFAULT_CHAT_MIN_P = 0.01
@@ -628,6 +636,7 @@ class AgentConfig:
     max_steps: int = MAX_TOOL_STEPS
     num_ctx: int = DEFAULT_NUM_CTX
     num_predict: int = DEFAULT_NUM_PREDICT
+    dynamic_context: bool = False
     temperature: float = DEFAULT_CHAT_TEMPERATURE
     top_p: float = DEFAULT_CHAT_TOP_P
     min_p: float = DEFAULT_CHAT_MIN_P
@@ -979,6 +988,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         max_steps=args.max_steps,
         num_ctx=args.num_ctx,
         num_predict=args.num_predict,
+        dynamic_context=args.dynamic_context,
     )
     if args.generate_harness_key:
         print(generate_harness_key())
@@ -1608,7 +1618,7 @@ class RepoRetriever:
             backend = "faiss-cpu-flat"
             device = getattr(self.embedder, "_qubitz_cuda_device_index", 0) if self.embedder.device == "cuda" else None
             gpu_count = getattr(faiss, "get_num_gpus", lambda: 0)() if device is not None else 0
-            self._report(f"Building retrieval index: {requested_backend}, {len(self._chunks)} chunk(s).")
+            self._report(f"Building retrieval index: {requested_backend}, {len(self._vectors)} chunk(s).")
             if (device is not None and 0 <= device < gpu_count
                     and hasattr(faiss, "StandardGpuResources") and hasattr(faiss, "index_cpu_to_gpu")):
                 try:
@@ -1647,7 +1657,7 @@ class RepoRetriever:
             self._faiss = faiss
             self._backend = backend
             placement = f"CUDA:{device}" if backend.startswith("faiss-gpu") else "CPU"
-            self._report(f"Retrieval index ready: {backend} on {placement} over {len(self._chunks)} chunk(s).")
+            self._report(f"Retrieval index ready: {backend} on {placement} over {len(self._vectors)} chunk(s).")
             self.checkpoint()
             return True
         except RunCancelled:
@@ -1727,8 +1737,32 @@ class RepoRetriever:
                  if not is_sensitive_path_name(path) and not is_excluded_retrieval_file(path))
         return focused_sources(self.workspace, query, paths, budget, overview=overview)
 
+    def _rank_shortlist(self, documents: list[str], query: str, limit: int) -> tuple[str, list]:
+        import numpy as np
+
+        self._vectors = self.embedder.encode_documents(documents)
+        query_vector = self.embedder.encode_queries([query])[0]
+        try:
+            if self._ensure_faiss_index():
+                self.checkpoint()
+                options = {} if self._faiss_search_params is None else {"params": self._faiss_search_params}
+                scores, indices = self._faiss_index.search(
+                    np.ascontiguousarray(query_vector.reshape(1, -1), dtype="float32"), limit, **options,
+                )
+                self.checkpoint()
+                return self._backend, [(int(i), float(s)) for i, s in zip(indices[0], scores[0], strict=True)
+                                       if int(i) >= 0]
+        except RunCancelled:
+            raise
+        except Exception as exc:
+            self._report(f"FAISS ranking unavailable ({type(exc).__name__}); using the embeddings directly.")
+            self._reset_faiss_index()
+        scores = self._vectors @ query_vector
+        return "embedding-numpy", [(int(i), float(scores[int(i)])) for i in np.argsort(scores)[::-1][:limit]]
+
     def query(self, query: str, limit: int | None = None) -> dict[str, Any]:
         from runtime.retrieval import FOCUSED_EMBED_CHUNKS, RetrievalLimit, file_stamp, is_project_overview, project_overview
+        from runtime.embedding_worker import RankingUnavailable, rank_isolated, validate_ranking
 
         top_k = limit or self.recommended_result_limit()
 
@@ -1752,8 +1786,6 @@ class RepoRetriever:
                 ),
             }
 
-        import numpy as np
-
         focused = self._focused_sources(query)
         self._reset_faiss_index()
         self._inventory = focused.stamps
@@ -1772,75 +1804,36 @@ class RepoRetriever:
             if focused.truncated:
                 raise RetrievalLimit("repository candidate scan exceeded its scope before finding readable evidence")
             return {"backend": "empty", "results": [], "error": self._last_error}
-        if not focused.strong_match:
+        if not focused.strong_match and not getattr(self, "_qubitz_ranking_failed", False):
+            chunks = self._chunks[:FOCUSED_EMBED_CHUNKS]
+            documents = [chunk.text for chunk in chunks]
+            variant = getattr(self, "_qubitz_ranking_variant", None)
             try:
                 self._report("Embedding only the shortlisted repository ranges for semantic ranking.")
-                embedding_chunks = self._chunks[:FOCUSED_EMBED_CHUNKS]
-                self._vectors = self.embedder.encode_documents([chunk.text for chunk in embedding_chunks])
-                self._chunks = embedding_chunks
-            except RunCancelled:
-                raise
-            except Exception as exc:  # pragma: no cover - runtime fallback path
-                self._last_error += f" Semantic ranking unavailable: {type(exc).__name__}."
-        if self._vectors is not None:
-            query_vector = None
-            try:
-                self._report(f"Retrieving repository context for query: {shorten(query, 100)}")
-                query_vector = self.embedder.encode_queries([query])[0]
-                if self._ensure_faiss_index():
-                    self.checkpoint()
-                    search_kwargs: dict[str, Any] = {}
-                    if self._faiss_search_params is not None:
-                        search_kwargs["params"] = self._faiss_search_params
-                    scores_array, indices_array = self._faiss_index.search(
-                        np.ascontiguousarray(query_vector.reshape(1, -1), dtype="float32"),
-                        top_k,
-                        **search_kwargs,
-                    )
-                    self.checkpoint()
-                    top_indices = [int(index) for index in indices_array[0] if int(index) >= 0]
-                    score_map = {
-                        int(index): float(score)
-                        for index, score in zip(indices_array[0], scores_array[0], strict=False)
-                        if int(index) >= 0
-                    }
+                if variant is not None:
+                    backend, ranked = rank_isolated(self, variant, documents, query, top_k, RunCancelled)
                 else:
-                    self._backend = "embedding-numpy"
-                    scores = self._vectors @ query_vector
-                    top_indices = [int(index) for index in np.argsort(scores)[::-1][:top_k]]
-                    score_map = {int(index): float(scores[int(index)]) for index in top_indices}
-                for index in top_indices:
-                    chunk = self._chunks[int(index)]
-                    results.append(
-                        {
-                            "path": chunk.path,
-                            "start_line": chunk.start_line,
-                            "end_line": chunk.end_line,
-                            "score": score_map[int(index)],
-                            "text": shorten(chunk.text, 1400),
-                        }
-                    )
+                    backend, ranked = self._rank_shortlist(documents, query, top_k)
+                ranked = validate_ranking(backend, ranked, len(chunks), top_k)
+                self.checkpoint()
+                self._backend = backend
+                for index, score in ranked:
+                    chunk = chunks[index]
+                    results.append({"path": chunk.path, "start_line": chunk.start_line, "end_line": chunk.end_line,
+                                    "score": score, "text": shorten(chunk.text, 1400)})
             except RunCancelled:
                 raise
-            except Exception as exc:  # pragma: no cover - runtime fallback path
-                self._last_error += f" Semantic ranking unavailable: {type(exc).__name__}."
+            except RankingUnavailable as exc:
+                self._qubitz_ranking_failed = exc.disable_for_session
+                self._last_error += f" Semantic ranking unavailable: {exc}."
+                self._report(str(exc))
+            except Exception as exc:
+                if variant is not None:
+                    raise RetrievalLimit("semantic ranking could not be reconciled; no fallback or replay was attempted") from exc
                 self._reset_faiss_index()
-                self._backend = "lexical" if query_vector is None else "embedding-numpy"
-                if query_vector is not None and query_vector.shape == (self._vectors.shape[1],):
-                    scores = self._vectors @ query_vector
-                    top_indices = [int(index) for index in np.argsort(scores)[::-1][:top_k]]
-                    self._backend = "embedding-numpy"
-                    for index in top_indices:
-                        chunk = self._chunks[index]
-                        results.append(
-                            {
-                                "path": chunk.path,
-                                "start_line": chunk.start_line,
-                                "end_line": chunk.end_line,
-                                "score": float(scores[index]),
-                                "text": shorten(chunk.text, 1400),
-                            }
-                        )
+                self._last_error += f" Semantic ranking unavailable: {type(exc).__name__}."
+        elif not focused.strong_match:
+            self._last_error += " Semantic ranking was disabled for this session after a worker failure."
         if not results:
             self._backend = "focused-lexical"
             for item in (item for item in focused.snippets if item["matched"]):
@@ -2219,7 +2212,15 @@ class AgentRunner:
 
     def _get_llm(self) -> LlamaCppClient:
         if self._llm is None:
-            self._llm = LlamaCppClient.detect(self.config)
+            if (getattr(self.config, "dynamic_context", False)
+                    and not hasattr(self.config, "_qubitz_dynamic_launch_ceiling")):
+                from runtime.dynamic_context import initial_window, launch_window, limit
+
+                ceiling = limit(self.config, DEFAULT_NUM_CTX)
+                with launch_window(self.config, initial_window(ceiling), ceiling):
+                    self._llm = LlamaCppClient.detect(self.config)
+            else:
+                self._llm = LlamaCppClient.detect(self.config)
         return self._llm
 
     def reset_runtime(self) -> None:
@@ -2387,16 +2388,9 @@ class AgentRunner:
                 self._emit(callback, "status", f"Downloaded GGUF model to {downloaded_model_path}")
             elif self.config.model_path is None:
                 self.config.model_path = str(existing_model_path)
-            self._emit(
-                callback,
-                "status",
-                (
-                    "Retrieval backend preference: "
-                    f"{self.config.retrieval_backend} "
-                    "(default auto stays on exact flat cuVS search; set "
-                    "QUBITZ_RETRIEVAL_BACKEND=ivf_flat|ivf_pq|cagra to opt into ANN)."
-                ),
-            )
+            from runtime.embedding_worker import retrieval_backend_status
+
+            self._emit(callback, "status", retrieval_backend_status(self.config))
             self._emit(
                 callback,
                 "status",
@@ -2501,53 +2495,72 @@ class AgentRunner:
             from runtime.file_draft import phase
             from runtime.startup_progress import capture as capture_startup_progress
 
-            phase("Loading / checking model")
-            self._emit(callback, "status", "Detecting the local llama.cpp GGUF backend and validating the target model.")
-            with capture_startup_progress(lambda message: self._emit(callback, "status", message)):
-                llm = self._get_llm()
-                resolved_model_name = llm.ensure_model(self.config.model_name)
-            model_key = (llm.label, resolved_model_name)
-            self._validated_model_keys.add(model_key)
-            self._emit(callback, "status", f"llama.cpp transport: {llm.label} @ {llm.base_url}")
-            if resolved_model_name != self.config.model_name:
-                self._emit(
-                    callback,
-                    "status",
-                    (
-                        f"Using the single loaded server model id {resolved_model_name!r} "
-                        f"instead of requested alias {self.config.model_name!r}."
-                    ),
-                )
-            diagnostics = self._startup_diagnostics_cache.get(model_key)
-            if diagnostics is None:
-                diagnostics = llm.startup_diagnostics(resolved_model_name)
-                self._startup_diagnostics_cache[model_key] = diagnostics
-            if diagnostics.get("model_path"):
-                self._emit(callback, "status", f"GGUF model path: {diagnostics['model_path']}")
-            if diagnostics.get("model_path_error"):
-                self._emit(callback, "status", f"GGUF model path warning: {diagnostics['model_path_error']}")
-            if diagnostics.get("server_executable"):
-                self._emit(callback, "status", f"llama.cpp executable: {diagnostics['server_executable']}")
-            if diagnostics.get("server_executable_error"):
-                self._emit(callback, "status", f"llama.cpp executable warning: {diagnostics['server_executable_error']}")
-            if diagnostics.get("launched"):
-                self._emit(callback, "status", "llama.cpp server was auto-started for this session.")
-            if diagnostics.get("server_log_path"):
-                self._emit(callback, "status", f"llama.cpp server log: {diagnostics['server_log_path']}")
-            if diagnostics.get("props_error"):
-                self._emit(callback, "status", f"llama.cpp server warning: {diagnostics['props_error']}")
-            runtime = diagnostics.get("runtime")
-            if runtime is not None:
-                self._emit(
-                    callback,
-                    "status",
-                    (
-                        f"llama.cpp model ready: {runtime.get('id', resolved_model_name)} "
-                        f"owned_by={runtime.get('owned_by', 'llama.cpp')}"
-                    ),
-                )
-            self._raise_if_cancelled()
-            self._emit(callback, "status", "Starting model loop.")
+            def prepare_generation(messages=None, tools=None):
+                from contextlib import nullcontext
+                from runtime.dynamic_context import initial_window, launch_window, limit
+
+                launch = nullcontext()
+                if messages is not None and self._llm is None:
+                    ceiling = limit(self.config, DEFAULT_NUM_CTX)
+                    tokens = estimate_tokens(json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False))
+                    target = initial_window(ceiling, tokens, self.config.num_predict)
+                    launch = launch_window(self.config, target, ceiling)
+                    self._emit(callback, "status", f"Dynamic context: requesting {target:,} tokens (limit {ceiling:,}); actual fit is checked after load.")
+                phase("Loading / checking model")
+                self._emit(callback, "status", "Detecting the local llama.cpp GGUF backend and validating the target model.")
+                with launch, capture_startup_progress(lambda message: self._emit(callback, "status", message)):
+                    client = self._get_llm()
+                    model_name = client.ensure_model(self.config.model_name)
+                return client, model_name
+
+            def report_generation(llm, resolved_model_name):
+                model_key = (llm.label, resolved_model_name)
+                self._validated_model_keys.add(model_key)
+                self._emit(callback, "status", f"llama.cpp transport: {llm.label} @ {llm.base_url}")
+                if resolved_model_name != self.config.model_name:
+                    self._emit(
+                        callback,
+                        "status",
+                        (
+                            f"Using the single loaded server model id {resolved_model_name!r} "
+                            f"instead of requested alias {self.config.model_name!r}."
+                        ),
+                    )
+                diagnostics = self._startup_diagnostics_cache.get(model_key)
+                if diagnostics is None:
+                    diagnostics = llm.startup_diagnostics(resolved_model_name)
+                    self._startup_diagnostics_cache[model_key] = diagnostics
+                if diagnostics.get("model_path"):
+                    self._emit(callback, "status", f"GGUF model path: {diagnostics['model_path']}")
+                if diagnostics.get("model_path_error"):
+                    self._emit(callback, "status", f"GGUF model path warning: {diagnostics['model_path_error']}")
+                if diagnostics.get("server_executable"):
+                    self._emit(callback, "status", f"llama.cpp executable: {diagnostics['server_executable']}")
+                if diagnostics.get("server_executable_error"):
+                    self._emit(callback, "status", f"llama.cpp executable warning: {diagnostics['server_executable_error']}")
+                if diagnostics.get("launched"):
+                    self._emit(callback, "status", "llama.cpp server was auto-started for this session.")
+                if diagnostics.get("server_log_path"):
+                    self._emit(callback, "status", f"llama.cpp server log: {diagnostics['server_log_path']}")
+                if diagnostics.get("props_error"):
+                    self._emit(callback, "status", f"llama.cpp server warning: {diagnostics['props_error']}")
+                runtime = diagnostics.get("runtime")
+                if runtime is not None:
+                    self._emit(
+                        callback,
+                        "status",
+                        (
+                            f"llama.cpp model ready: {runtime.get('id', resolved_model_name)} "
+                            f"owned_by={runtime.get('owned_by', 'llama.cpp')}"
+                        ),
+                    )
+                self._raise_if_cancelled()
+                self._emit(callback, "status", "Starting model loop.")
+
+            dynamic_context = getattr(self.config, "dynamic_context", False)
+            if not dynamic_context:
+                llm, resolved_model_name = prepare_generation()
+                report_generation(llm, resolved_model_name)
 
             async with AsyncExitStack() as exit_stack:
                 mcp_host: MCPHost | None = None
@@ -2577,6 +2590,11 @@ class AgentRunner:
                         "content": self._user_message(prompt, repo_context, active_skills),
                     }
                 )
+
+                if dynamic_context:
+                    self._raise_if_cancelled()
+                    llm, resolved_model_name = prepare_generation(messages, tool_definitions)
+                    report_generation(llm, resolved_model_name)
 
                 step_budget, step_budget_reasons = self._adaptive_step_budget(prompt)
                 unlimited_steps = step_budget <= 0
