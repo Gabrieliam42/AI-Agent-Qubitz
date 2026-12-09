@@ -278,25 +278,31 @@ def install(base, runtime_tag, mtp_mode):
             raise RuntimeError(f"Qwen3.8 runtime {selected} is missing or incomplete; automatic preparation is disabled offline")
         return prepare_runtime(base, root, selected, report=report, cancel_event=cancel_event)
 
-    def detect(cls, config):
-        url = base.normalize_base_url(config.server_url or os.environ.get(base.LLAMACPP_SERVER_URL_ENV_NAME))
-        if cls._reachable_transports(url):
-            if mtp_mode(config) != "off" or getattr(config, "mtp_enabled", None) is not None:
-                raise RuntimeError("MTP selection requires a fresh owned backend; an existing server cannot be reused or changed automatically.")
-            return original_detect(config)
-        info = prepare_configured(config)
-        if info is None:
-            return original_detect(config)
-        previous = config.llama_server_path
-        selected = str(info["executable"])
-        config.llama_server_path = selected
-        try:
-            client = original_detect(config)
-        except BaseException:
-            config.llama_server_path = previous
-            raise
-        config._qubitz_qwen_runtime_path = selected
-        return client
+    def detect(_cls, config):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def launch_scope(transports):
+            if transports:
+                if mtp_mode(config) != "off" or getattr(config, "mtp_enabled", None) is not None:
+                    raise RuntimeError("MTP selection requires a fresh owned backend; an existing server cannot be reused or changed automatically.")
+                yield
+                return
+            info = prepare_configured(config)
+            if info is None:
+                yield
+                return
+            previous = config.llama_server_path
+            selected = str(info["executable"])
+            config.llama_server_path = selected
+            try:
+                yield
+            except BaseException:
+                config.llama_server_path = previous
+                raise
+            config._qubitz_qwen_runtime_path = selected
+
+        return original_detect(config, launch_scope=launch_scope)
 
     base._qubitz_prepare_configured_runtime = prepare_configured
     base.LlamaCppClient.detect = classmethod(detect)

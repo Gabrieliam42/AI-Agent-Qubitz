@@ -2,7 +2,7 @@
 
 ## Runtime Layout
 
-Model launchers live in project-root `variants/`. The standard picker and `--list-variants` discover eligible installed launchers without importing them. The local picker can include comparison variants not shipped in public releases; private launchers use a separate picker. Each launcher has a literal schema-2 `_QUBITZ_VARIANT_SPEC` containing its model-specific source sections and a validated project-root import bootstrap. Universal source is stored once in package-root `base.py.in`, `wrapper.py.in`, and their `*.shared.py.in` symbol registries. Schema 1 is not supported.
+Model launchers live in project-root `variants/`. The standard picker and `--list-variants` discover eligible installed launchers without importing them. Each launcher has a literal schema-2 `_QUBITZ_VARIANT_SPEC` containing its model-specific source sections and a validated project-root import bootstrap. Universal source is stored once in package-root `base.py.in`, `wrapper.py.in`, and their `*.shared.py.in` symbol registries. Schema 1 is not supported.
 
 For normal use, keep the complete shipped `runtime/` tree, including both native policy binaries, the manifest, and the source templates and their registry-linked modules. Composition reads registered sources even when a particular feature is unused. The Tk path does not load the opt-in developer browser entrypoint or the controlled variant-edit and export tooling. Generated `__pycache__` files are not required.
 
@@ -38,11 +38,16 @@ missing-only application dependencies, pinned GLM native preparation and
 process-local WSL driver/JIT binding. Native setup uses project-local cache and
 isolated compiler environments; it never silently replaces the active ML stack.
 
+The shared chat backend defaults to official llama.cpp v1.1.1 using its b12977
+assets and versioned cache paths. `QUBITZ_LLAMA_CPP_RUNTIME_CHANNEL=previous-stable`
+selects b10566. Specialized launchers can select their own runtime.
+
 `official_glm.py` is also a normal-user dependency. GLM-5.3-Flash keeps its
-existing ik runtime by default. To opt into the independently cached official
-llama.cpp v1.0.0 source build, set `QUBITZ_GLM53_RUNTIME=official` in the WSL
-environment before launching Qubitz; unset it or use `ik` to return to the
-default. Restart Qubitz before changing providers. There is no silent fallback.
+independently cached official llama.cpp v1.1.1 source build as the default.
+To select ik_llama.cpp, set `QUBITZ_GLM53_RUNTIME=ik` in the WSL environment
+before launching Qubitz. Restart Qubitz before changing providers. MTP is on by
+default for the standard Qubitz-owned launch. The shared MTP toggle uses the
+GGUF's embedded head on either backend, with no separate draft file.
 Preparation verifies the pinned source checksum and every built backend library;
 offline mode requires an already verified runtime and never downloads or builds.
 The active Python/CUDA stack is not replaced.
@@ -51,12 +56,13 @@ The official adapter preserves configured context and memory guards, uses all
 selected compatible GPUs with per-device headroom, and requires model-ready
 `/health`, not merely a listening HTTP port. When CPU-resident weights are needed,
 its child-only pageable-buffer policy avoids the pinned-buffer loading failure
-observed under WSL. CUDA 13.4 on three RTX 3090s passed a short streaming,
+observed under WSL. An earlier v1.0.0 IQ4 run with CUDA 13.4 on three RTX
+3090s passed a short streaming,
 reasoning and tool-response diagnostic with verified native cleanup. Probe-reported
 startup was 20m26s versus an earlier ik observation of 7m12s at the same context and GPU
-count; this was not a controlled speed comparison, so official remains opt-in.
-CUDA 13.0, normal GUI/full-agent workflows and long-context behavior are not
-live-qualified for this provider. Windows paging is not additional GPU memory
+count. The two observations came from separate, uncontrolled runs.
+The v1.1.1 release, CUDA 13.0, full-agent workflows and long-context behavior
+still need live GLM qualification. Windows paging is not additional GPU memory
 or Linux swap; CPU offload remains subject to host and guest admission guards.
 
 Also retain `transport_failures.py`, `server_lifetime.py`, `tool_results.py`, and `request_timing.py`. Transport failures preserve typed uncertainty and bounded original diagnostics under `.cache/request_failures/`; they do not authorize replay. Owned server lifetimes retain launch-bound native handles and actual exits under `.cache/llama.cpp/lifetimes/`, separately from WSL/PowerShell proxy exits. Missing exit evidence stays unknown. Shutdown receipts record the presence of a runtime shutdown request, not proof it caused the exit.

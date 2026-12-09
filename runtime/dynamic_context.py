@@ -1,6 +1,7 @@
 """Size an owned context before generation, without changing its configured limit."""
 
 import base64
+import json
 import re
 from contextlib import contextmanager
 
@@ -16,6 +17,44 @@ def configured_ceiling(config):
 
 def limit(config, variant_default):
     return min(configured_ceiling(config), variant_default)
+
+
+def launch_context_request(server):
+    directory = getattr(server, "_qubitz_lifetime_directory", None)
+    if directory is None:
+        return None
+    try:
+        intent = json.loads((directory / "intent.json").read_bytes())
+        argv = intent.get("command")
+        if intent.get("owner_token") != directory.name or not isinstance(argv, list):
+            return None
+        values = []
+        for index, option in enumerate(argv[1:], 1):
+            flag, separator, value = option.partition("=")
+            if flag in {"--ctx-size", "-c"}:
+                values.append(value if separator else argv[index + 1])
+        if len(values) == 1 and re.fullmatch(r"[0-9]{1,9}", values[0]):
+            return int(values[0]) or None
+    except (OSError, ValueError, AttributeError, IndexError, TypeError):
+        return None
+    return None
+
+
+def status_line(client):
+    requested = launch_context_request(getattr(client, "server_process", None))
+    loaded = getattr(client, "_qubitz_server_context_window", None)
+    ceiling = getattr(client.config, "_qubitz_dynamic_launch_ceiling", None)
+    if ceiling is None:
+        ceiling = configured_ceiling(client.config)
+    fields = (
+        ("requested at launch", requested),
+        ("loaded", loaded),
+        ("configured ceiling", ceiling),
+    )
+    return "llama.cpp context: " + " / ".join(
+        f"{label} {value:,}" if type(value) is int and value > 0 else f"{label} unknown"
+        for label, value in fields
+    ) + " tokens."
 
 
 def required_window(input_tokens, output_reserve):

@@ -59,6 +59,11 @@ def initialize_variant(namespace: dict[str, Any], spec: dict[str, Any]) -> None:
 
     install_workflow_records(namespace["_APP"].base)
     install_launch_bound(namespace["_APP"].base)
+    from .glm53_mtp import SHARD_KEY
+    from .glm53_mtp import install as install_glm53_mtp
+
+    if SHARD_KEY in namespace:
+        install_glm53_mtp(namespace)
     install_mtp_defaults(namespace)
     install_session_controls(namespace)
     if ui_initializer is not None:

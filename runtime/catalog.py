@@ -13,6 +13,7 @@ from .source import launcher_spec
 VARIANT_TIERS = ("12 GB VRAM", "24 GB VRAM", "48 GB VRAM+", "72 GB VRAM+")
 _VARIANT_TIER_OVERRIDES = {
     "AI_Agent_Qubitz_Agents-A1-Q8_0.py": "48 GB VRAM+",
+    "AI_Agent_Qubitz_Comet-60B-A12B-Q8_0.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Ornith-1.5-397B-IQ3_XXS-UD.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Gemma-4-26B-A4B-IT-Q8_0.py": "48 GB VRAM+",
@@ -21,20 +22,15 @@ _VARIANT_TIER_OVERRIDES = {
     "AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Hermes-4-70B-UD-Q4_K_XL.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Hermes-4.3-36B-Q8_0.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Inkling-2-Mini-WX-BF16.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Inkling-2-Mini-WX-Q8_0.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Laguna-S-2.1-118B-A8B-UD-Q4_K_XL.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Laguna-S-2.1-118B-A8B-Q8_0.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Ling-3.2-Air-124B-IQ4_XS.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Ling-3.2-Air-124B-i1-IQ4_XS.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Muse-Glimmer-30B-WX-BF16.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Nanbeige4.3-33B-Q8_0.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Nanbeige4.3-33B-BF16.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Nanbeige4.3-33B-WX-F16.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Ripple-65B-Preview-AD-Q6_K.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Qwen4-35B-A3B-Q8_0.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_Qwen4-35B-A3B-BF16.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Qwen4-35B-A3B-WX-Q8_0.py": "72 GB VRAM+",
     "AI_Agent_Qubitz_DeepSeek-V4-Flash-0731-IQ4.py": "48 GB VRAM+",
     "AI_Agent_Qubitz_GPT-OSS-120B_F16.py": "48 GB VRAM+",
     "AI_Agent_Qubitz_Hypernova-60B-2605-Q5.py": "48 GB VRAM+",
@@ -47,9 +43,6 @@ _VARIANT_TIER_OVERRIDES = {
     "AI_Agent_Qubitz_Qwen3-Coder-Next-80B-A3B-Q4.py": "48 GB VRAM+",
     "AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-IQ4.py": "48 GB VRAM+",
     "AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-Q4_K_XL.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-Q5.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-Q6.py": "72 GB VRAM+",
-    "AI_Agent_Qubitz_Qwen3.8-Flash-Next-125B-A6B-Q8.py": "72 GB VRAM+",
 }
 
 

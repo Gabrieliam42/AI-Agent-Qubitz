@@ -188,13 +188,23 @@ def code_behavior_checked(broker, paths: set[str]) -> bool:
 
 
 def scoped_creation_behavior_verified(broker, paths: set[str]) -> bool:
-    """Recognize request-supplied behavioral checks without claiming full coverage."""
+    """Recognize request-supplied checks on the exact current creation or edit."""
+    from runtime.behavioral_checks import numeric_hashes_current
+
     saved = current_creations(broker)
     evidence = broker._current_turn_evidence()
+    edited = {path: digest for item in evidence
+              if item.get("success") and "changed_files" in item.get("categories", ())
+              and item.get("workspace_generation") == broker.workspace_generation
+              for path, digest in item.get("file_hashes", {}).items()
+              if getattr(broker, "transaction_changed_hashes", {}).get(path) == digest and path in paths}
+    if edited and not numeric_hashes_current(broker.workspace, edited):
+        edited.clear()
     checked = {
         check["path"]
         for item in evidence for check in item.get("verification_checks", [])
-        if item.get("tool") == "wrapper_saved_python_diagnostics"
+        if (item.get("tool") == "wrapper_saved_python_diagnostics"
+            or item.get("tool") == "wrapper_edited_python_startup" and item.get("success") is True)
         and item.get("turn_id") == broker.turn_id
         and item.get("workspace_generation") == broker.workspace_generation
         and check.get("kind") == "request_behavior"
@@ -202,7 +212,7 @@ def scoped_creation_behavior_verified(broker, paths: set[str]) -> bool:
         and check.get("behavior_verified") is True
         and check.get("path") in paths
         and bool(check.get("sha256"))
-        and check["sha256"] == saved.get(check["path"])
+        and check["sha256"] == (saved if item["tool"] == "wrapper_saved_python_diagnostics" else edited).get(check["path"])
     }
     return bool(paths) and paths <= checked
 
@@ -229,7 +239,8 @@ def scoped_numeric_checks(broker, paths: set[str]) -> int:
     return 0
 
 
-def focused_bound_text_edit(broker, semantic, referenced_paths=(), *, deferred_rerun: Path | None = None) -> tuple[str, ...]:
+def focused_bound_text_edit(broker, semantic, referenced_paths=(), *, deferred_rerun: Path | None = None,
+                            bound_startup_diagnostic: bool = False) -> tuple[str, ...]:
     """Optimize exact text edits only; multi-action or ambiguous turns keep their route."""
     targets = tuple(sorted(getattr(broker, "transaction_explicit_file_targets", ())))
     allowed_postconditions = {"changed_files", "tests", "default_behavior_preservation"}
@@ -269,7 +280,12 @@ def focused_bound_text_edit(broker, semantic, referenced_paths=(), *, deferred_r
                         return ()
         elif semantic.scoped_prohibitions:
             return ()
-        if any((workspace / str(path).replace("\\", "/")).resolve() not in inspection_paths for path in referenced_paths):
+        if (bound_startup_diagnostic and (len(target_paths) != 1 or deferred_rerun is not None
+                                         or next(iter(target_paths)).suffix.casefold() != ".py")):
+            return ()
+        if not bound_startup_diagnostic and any(
+            (workspace / str(path).replace("\\", "/")).resolve() not in inspection_paths for path in referenced_paths
+        ):
             return ()
         total_size = 0
         for path in target_paths:

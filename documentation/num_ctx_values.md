@@ -61,6 +61,7 @@
 59. `AI_Agent_Qubitz_Devstral-2-123B-Instruct-2512-IQ4_XS.py`: `262144`
 60. `AI_Agent_Qubitz_Ornith-1.5-397B-IQ3_XXS-UD.py`: `262144`
 61. `AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ3_XXS.py`: `202752`
+62. `AI_Agent_Qubitz_Comet-60B-A12B-Q8_0.py`: `262144`
 
 These are configured launcher defaults. The Qwen3.5 9B 12 GB variant caps context at `101376` on every GPU.
 
@@ -113,3 +114,5 @@ pinned GGUF's `1048576` ceiling. [NousCoder-14B](AI_Agent_Qubitz_NousCoder-14B-Q
 uses `81920` with its embedded YaRN scaling. [Agents-A1](AI_Agent_Qubitz_Agents-A1-Q8_0.md)
 and [Gemma 4 26B](AI_Agent_Qubitz_Gemma-4-26B-A4B-IT-Q8_0.md) request `262144`.
 These defaults do not supersede GPU headroom and physical-RAM checks.
+
+[Comet 60B Q8_0](AI_Agent_Qubitz_Comet-60B-A12B-Q8_0.md) defaults to `262144`, the publisher-evaluated window. `--num-ctx` can request up to the GGUF's declared `1048576` positions if memory checks pass; the publisher did not evaluate that full window. DynamicCtx can start at `131072` and grow when the local backend fits the larger request.

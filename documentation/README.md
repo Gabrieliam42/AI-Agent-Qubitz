@@ -100,6 +100,12 @@ indicators do not establish full file integrity or hardware fit.
 
 ## Decoding and Session Controls
 
+`DynamicCtx` is On by default. Larger variant windows start at no more than
+131,072 tokens unless the request already needs more, and can grow up to the
+configured variant limit when the owned backend can fit the request. Set it
+to Off, or pass `--no-dynamic-context` when launching a variant, to request the
+configured window directly. Neither mode guarantees that the full window fits.
+
 **N-gram** is on by default. A compatible llama.cpp backend proposes repeated
 token sequences, then verifies them before returning them. This can speed up
 repeated code or text; it does not guarantee faster tasks or better answers.
@@ -108,6 +114,12 @@ backend supports both. If support is not confirmed, Qubitz keeps the existing
 decoding settings. Changing the selection applies on the next compatible owned
 server launch, after any existing owned backend is stopped. An external backend
 is not reconfigured.
+
+GLM-5.3-Flash IQ3 and IQ4 start with **MTP On** for a default-model,
+Qubitz-owned launch. They use the embedded draft head, so there is no separate
+download. [DeepSeek V4 Flash 0731 IQ4](AI_Agent_Qubitz_DeepSeek-V4-Flash-0731-IQ4.md)
+starts with its draft off; switching MTP On selects the separate Q8_0 DSpark
+file. Neither option guarantees faster end-to-end tasks.
 
 **LServer** starts the selected cached model's local backend without sending a
 prompt. Wait for readiness before opening its localhost page. **CompactCtx**
@@ -181,7 +193,9 @@ workspace changed, ask for the replacement again.
 
 Saving a file and testing its behavior are different. Read both the completion
 and behavior status before relying on generated code. A draft, reasoning text,
-or an unavailable diagnostic does not count as a passed test. Steering takes
+or an unavailable diagnostic does not count as a passed test. For supported
+Python edits, Qubitz can check bounded numeric cases against the saved revision
+without running the module. These checks cover only the stated cases. Steering takes
 effect at a generation boundary, not the instant you send it.
 
 The `tok/s` display measures model decoding, not total task speed. `-- tok/s`
