@@ -10,9 +10,11 @@ import json
 import math
 import re
 import subprocess
+import symtable
 import sys
 import traceback
 from contextvars import ContextVar
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
 
@@ -25,6 +27,7 @@ _TK_BUTTON_CLASSES = frozenset({
     "Button", "Checkbutton", "Radiobutton", "Menubutton",
     "TButton", "TCheckbutton", "TRadiobutton", "TMenubutton",
 })
+_TK_INPUT_CLASSES = frozenset({"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox"})
 
 
 _SAVED_CREATION_FAILURE: ContextVar[tuple[object, str, str] | None] = ContextVar(
@@ -50,6 +53,38 @@ async def repair_saved_creation(runner, prompt, callback, path: str, digest: str
     finally:
         _SAVED_CREATION_FAILURE.reset(token)
         broker._test_correction_targets.clear()
+
+
+def reject_new_unbound_python_names(source: str, candidate: str, filename: str) -> None:
+    """Reject newly introduced unresolved globals in a bounded automatic repair."""
+    def unresolved(text):
+        module = symtable.symtable(text, filename, "exec")
+        # A star import can provide names that static analysis cannot know.
+        if any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+               for node in ast.walk(ast.parse(text))):
+            return None
+        defined = set(vars(builtins)) | {"__file__", "__cached__"}
+        defined.update(s.get_name() for s in module.get_symbols() if s.is_assigned() or s.is_imported())
+        pending = [module]
+        missing = set()
+        while pending:
+            scope = pending.pop()
+            missing.update(s.get_name() for s in scope.get_symbols()
+                           if s.is_referenced() and s.is_global() and s.get_name() not in defined)
+            pending.extend(scope.get_children())
+        return missing
+
+    before = unresolved(source)
+    after = unresolved(candidate)
+    if before is not None and after is not None and (added := after - before):
+        raise ValueError(f"Automatic repair introduces unresolved Python names: {', '.join(sorted(added))}")
+
+
+def startup_diagnostic_requested(prompt: str) -> bool:
+    return bool(re.search(
+        r"(?mi)\b(?:saved-code diagnostics:\s*tk widget construction failed|"
+        r"traceback \(most recent call last\):|python exited with code [1-9][0-9]*\b)", prompt,
+    ))
 
 
 def _public_name(value) -> bool:
@@ -233,12 +268,27 @@ def _interactive_code_risk(source: bytes, plan: list[tuple[str, str]]) -> str:
     return ""
 
 
+def _overlap_area(rectangles) -> int:
+    """Union area; overlapping controls must not double-count the same pixels."""
+    xs = sorted({edge for left, _, right, _ in rectangles for edge in (left, right)})
+    area = 0
+    for left, right in pairwise(xs):
+        spans = sorted((top, bottom) for x1, top, x2, bottom in rectangles if x1 <= left and right <= x2)
+        end = -1
+        for top, bottom in spans:
+            area += (right - left) * max(0, bottom - max(top, end))
+            end = max(end, bottom)
+    return area
+
+
 def _check_tk_grid_buttons(root) -> None:
     pending = [root]
     while pending:
         parent = pending.pop()
         occupied = set()
-        for widget in parent.grid_slaves():
+        children = parent.winfo_children()
+        grid = set(parent.grid_slaves())
+        for widget in grid:
             if widget.winfo_class() not in _TK_BUTTON_CLASSES:
                 continue
             info = widget.grid_info()
@@ -246,7 +296,32 @@ def _check_tk_grid_buttons(root) -> None:
             if cell in occupied:
                 raise ValueError(f"Multiple Tk buttons share grid row {cell[0]}, column {cell[1]} in {parent}.")
             occupied.add(cell)
-        pending.extend(child for child in parent.winfo_children() if child.winfo_manager())
+        # Check only higher-stacked, same-parent grid buttons over actual input
+        # pixels; containers, separate managers and minor overlays are excluded.
+        for index, field in enumerate(children):
+            if field not in grid or field.winfo_class() not in _TK_INPUT_CLASSES:
+                continue
+            width, height = field.winfo_width(), field.winfo_height()
+            if width <= 1 or height <= 1:
+                continue
+            x, y = field.winfo_x(), field.winfo_y()
+            overlaps = []
+            for other in children[index + 1:]:
+                if other not in grid or other.winfo_class() not in _TK_BUTTON_CLASSES:
+                    continue
+                ox, oy = other.winfo_x(), other.winfo_y()
+                left, top = max(x, ox), max(y, oy)
+                right, bottom = min(x + width, ox + other.winfo_width()), min(y + height, oy + other.winfo_height())
+                if left < right and top < bottom:
+                    overlaps.append((left - x, top - y, right - x, bottom - y))
+            if 2 * _overlap_area(overlaps) >= width * height:
+                info = field.grid_info()
+                raise ValueError(
+                    f"Tk layout obscures a {field.winfo_class()} at grid row {info['row']}, "
+                    f"column {info['column']} (columnspan {info['columnspan']}): "
+                    "higher-stacked buttons cover at least half the input."
+                )
+        pending.extend(child for child in children if child.winfo_manager())
 
 
 def _tk_construction(target: Path, source: bytes) -> None:
@@ -360,6 +435,8 @@ def verify_creation(workspace, target, digest, python, *, windows=False, cancel_
                 "No module named '_tkinter'", "Can't find a usable init.tcl",
             ))
             result.update(status="unavailable" if infrastructure else "failed", reason=detail)
+            if kind == "tk_widget_construction" and "Tk layout obscures a " in detail:
+                result.update(widget_construction="passed", layout_status="failed")
         elif kind == "tk_widget_construction" and not any(
             line.startswith(_STARTUP_MARKER) and line != _STARTUP_MARKER + '{"widgets": 0}'
             for line in output.splitlines()
@@ -374,6 +451,8 @@ def verify_creation(workspace, target, digest, python, *, windows=False, cancel_
                 result["reason"] = "The request-supplied assertions did not report completion"
         else:
             result["status"] = "passed"
+            if kind == "tk_widget_construction":
+                result["layout_status"] = "passed"
         results.append(result)
         if not _wait_verified(receipt, code):
             break
@@ -385,10 +464,8 @@ async def verify_committed_tk_edit(runner, prompt, callback, *, select_python, c
     """Check a hash-bound Tk repair without substituting tests or replaying edits."""
     broker = runner._tool_permission_broker
     changed = broker.transaction_changed_hashes
-    startup_failure = broker.follow_up_outcome_feedback or re.search(
-        r"(?m)^[ \t]*(?:Traceback \(most recent call last\):|Python exited with code [1-9][0-9]*\b)",
-        prompt,
-    )
+    startup_failure = (broker.follow_up_outcome_feedback or startup_diagnostic_requested(prompt)
+                       or getattr(broker, "_qubitz_focused_repair", None) is not None)
     if (not broker.follow_up_repair_prompt or not startup_failure or len(changed) != 1
             or set(changed) != set(broker.transaction_explicit_file_targets)):
         return None
@@ -419,7 +496,8 @@ async def verify_committed_tk_edit(runner, prompt, callback, *, select_python, c
         return "Startup verification unavailable: execution is not authorized for this turn."
     try:
         source = creation_source(workspace, target, digest)
-        if ("tk_widget_construction", "") not in probe_plan(source):
+        requested = request_behavior_checks(prompt)
+        if ("tk_widget_construction", "") not in probe_plan(source) and not requested:
             return None
     except (OSError, ValueError, SyntaxError, RecursionError) as exc:
         return f"Startup verification unavailable: {exc}."
@@ -429,16 +507,17 @@ async def verify_committed_tk_edit(runner, prompt, callback, *, select_python, c
 
     broker._committed_tk_diagnostic = (key, "Startup verification did not finish; startup and behavior are unverified.")
     if callback is not None:
-        callback("status", "Checking Tk startup on the exact edited revision; no project suite will run.")
+        callback("status", "Checking the exact edited revision locally; no unrelated project suite will run.")
     try:
         chosen = await asyncio.wait_for(asyncio.to_thread(select_python), 15)
         if not allowed() or chosen is None:
             return "Startup verification unavailable: no compatible authorized Python was verified."
         python, _runner_kind = chosen
         native = python.suffix.casefold() == ".exe"
+        behavior = {"requested_checks": requested} if requested else {}
         checks = await asyncio.to_thread(
             verify_creation, workspace, target, digest, python, windows=native, startup_only=True,
-            cancel_event=runner._cancel_event, convert=convert if native else str,
+            cancel_event=runner._cancel_event, convert=convert if native else str, **behavior,
         )
     except InterruptedError:
         runner._raise_if_cancelled()
@@ -453,7 +532,20 @@ async def verify_committed_tk_edit(runner, prompt, callback, *, select_python, c
                             "success": bool(checks) and all(check["status"] == "passed" for check in checks),
                             "verification_checks": checks})
     if checks and all(check["status"] == "passed" for check in checks):
-        summary = "Tk widget construction passed for the saved edit. Interactive behavior was not verified."
+        requested_pass = next((check for check in checks if check.get("behavior_verified")), None)
+        summary = (
+            "Tk widget construction passed for the saved edit. "
+            if any(check["kind"] == "tk_widget_construction" for check in checks) else ""
+        )
+        if any(check.get("layout_status") == "passed" for check in checks):
+            summary += "Scoped grid overlap check passed. "
+        summary += (
+            f"{requested_pass['assertions']} request-supplied assertion(s) passed; other behavior was not verified."
+            if requested_pass is not None else "Interactive behavior was not verified."
+        )
+    elif any(check.get("layout_status") == "failed" for check in checks):
+        issue = next(check["reason"] for check in checks if check.get("layout_status") == "failed")
+        summary = f"Tk widgets constructed, but layout verification failed: {issue[-500:]}"
     else:
         detail = "; ".join(f"{check['status']}: {check.get('reason', '')[-500:]}" for check in checks)
         summary = "Tk startup not verified: " + (detail or "no startup check completed") + "."

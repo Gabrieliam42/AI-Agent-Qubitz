@@ -3,10 +3,36 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
+
+
+class WaitingStatus:
+    """Emit elapsed wait time, without changing deadlines or claiming forward progress."""
+    def __init__(self, emit, stage: str, *, interval: float = 20, clock=time.monotonic):
+        self.emit, self.stage, self.interval, self.clock = emit, stage, interval, clock
+        self.done = threading.Event()
+        self.started_at = clock()
+
+    def __enter__(self):
+        if callable(self.emit):
+            threading.Thread(target=self._watch, daemon=True, name="qubitz-wait-status").start()
+        return self
+
+    def _watch(self) -> None:
+        while not self.done.wait(self.interval):
+            if not self.done.is_set():
+                with suppress(Exception):
+                    self.emit(f"{self.stage} ({self.clock() - self.started_at:.0f}s elapsed).")
+
+    def close(self) -> None:
+        self.done.set()
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
 
 class Progress:
@@ -17,8 +43,10 @@ class Progress:
         self.last_at = self.started_at
         self.last_stage = ""
         self.display_error = ""
+        self.waiting = None
 
     def update(self, stage: str) -> None:
+        self.end_wait()
         now = self.clock()
         if stage != self.last_stage or now - self.last_at >= 8:
             self.last_at, self.last_stage = now, stage
@@ -27,16 +55,28 @@ class Progress:
             except Exception as error:  # noqa: BLE001 - display failures must not affect startup
                 self.display_error = type(error).__name__
 
+    def begin_wait(self, stage: str) -> None:
+        self.update(stage)
+        self.waiting = WaitingStatus(self.emit, stage, clock=self.clock)
+        self.waiting.__enter__()
+
+    def end_wait(self) -> None:
+        if self.waiting is not None:
+            self.waiting.close()
+            self.waiting = None
+
 
 _CURRENT: ContextVar[Progress | None] = ContextVar("qubitz_model_startup_progress", default=None)
 
 
 @contextmanager
 def capture(emit):
-    token = _CURRENT.set(Progress(emit))
+    progress = Progress(emit)
+    token = _CURRENT.set(progress)
     try:
         yield
     finally:
+        progress.end_wait()
         _CURRENT.reset(token)
 
 
@@ -49,6 +89,11 @@ def startup_progress(callback):
 def report(stage: str) -> None:
     if (progress := _CURRENT.get()) is not None:
         progress.update(stage)
+
+
+def report_waiting(stage: str) -> None:
+    if (progress := _CURRENT.get()) is not None:
+        progress.begin_wait(stage)
 
 
 def checked_sha256(stream):

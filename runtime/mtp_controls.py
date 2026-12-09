@@ -41,7 +41,7 @@ def install_mtp_defaults(namespace):
 
     def build_with_defaults(args, workspace):
         config = build(args, workspace)
-        config.dynamic_context = getattr(args, "dynamic_context", False)
+        config.dynamic_context = getattr(args, "dynamic_context", True)
         if not callable(getattr(base, "qubitz_mtp_status", None)):
             return config
         prefix = namespace.get("QWEN38_FLASH_NEXT_TUNING_ENV_PREFIX")
@@ -122,7 +122,7 @@ class MTPGuiControl:
         )
         self.ngram_selector.pack(side="left", padx=(6, 0))
         self.ngram_selector.bind("<<ComboboxSelected>>", self.change_ngram)
-        gui.ttk.Label(self.group, text="Dynamic ctx").pack(side="left", padx=(12, 0))
+        gui.ttk.Label(self.group, text="DynamicCtx").pack(side="left", padx=(12, 0))
         self.dynamic_variable = gui.tk.StringVar(master=gui.root)
         self.dynamic_selector = gui.ttk.Combobox(
             self.group, textvariable=self.dynamic_variable, values=("Off", "On"), width=4, state="readonly",
@@ -221,7 +221,7 @@ class MTPGuiControl:
             return
         candidate = _mtp_copy.copy(self.gui.config)
         candidate.dynamic_context = enabled
-        self.begin("Dynamic context", candidate)
+        self.begin("DynamicCtx", candidate)
 
     def begin(self, control, candidate):
         gui = self.gui
@@ -297,7 +297,7 @@ class MTPGuiControl:
             message = f"N-gram {label} selected for the next compatible owned backend launch."
         else:
             label = "On" if self.dynamic_selection else "Off"
-            message = f"Dynamic context {label} selected for the next owned backend launch."
+            message = f"DynamicCtx {label} selected for the next owned backend launch."
         gui._append_transcript("status", message)
 
     def close(self):

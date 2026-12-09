@@ -14,9 +14,9 @@ from uuid import uuid4
 
 from . import native_runtime as native
 
-RELEASE = "v1.0.0"
-COMMIT = "b1b770d90d94cad9e9ea5b993bdbc383a522fb28"
-ARCHIVE_SHA256 = "ae8556670b17c25931cd39eb7c95617650eaf6091bbcff206750583ddde1acb4"
+RELEASE = "v1.1.1"
+COMMIT = "1579b02545274244eb159d204218d8dfab37baf0"
+ARCHIVE_SHA256 = "4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862"
 REQUIRED_FILES = {"bin/llama-server", "bin/libllama.so", "bin/libggml.so",
                   "bin/libggml-base.so", "bin/libggml-cpu.so", "bin/libggml-cuda.so", "bin/libmtmd.so"}
 FLAGS = ("--fit", "--fit-target", "--fit-ctx", "--load-mode", "--device", "--split-mode",

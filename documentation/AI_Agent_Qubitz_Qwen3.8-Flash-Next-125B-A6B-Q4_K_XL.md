@@ -21,8 +21,9 @@ memory headroom. CPU offload may be needed; paging is not a substitute for
 physical memory or a performance guarantee. The variant uses an isolated
 Qwen3.8-compatible llama.cpp runtime.
 
-MTP is off by default. When enabled in the GUI, choose `Shared Q4` or `Shared Q8`.
-The shared head must already be cached; Qubitz can prepare the pinned compatible
+On a default Qubitz-owned launch, MTP prefers cached `Shared Q8`, then
+`Shared Q4`; without either cached head it starts off. The GUI can change the
+selection. Qubitz can prepare the pinned compatible
 Windows runtime online if it is missing. Offline use requires the complete
 cache. Switch only after the current task and owned backend stop.
 

@@ -14,8 +14,17 @@ _RECEIPT_MARKERS = ("[Completion status:", "Verified current-turn evidence:", "V
 _COMPACT_REPLY = "[An older assistant reply was omitted from this prompt. It remains in the transcript.]"
 
 
-def prompt_history(agent, history):
+def focused_repair_payload(agent):
+    """Use a smaller payload only after the wrapper admitted exact current snapshots."""
+    broker = getattr(agent, "_tool_permission_broker", None)
+    repairs = getattr(broker, "_focused_edit_revisions", {})
+    return bool(getattr(broker, "_compact_startup_repair", False) and repairs)
+
+
+def prompt_history(agent, history, *, focused_repair=False):
     """Project the payload without editing retained history, memory or tool evidence."""
+    if focused_repair:
+        return [item for item in history if item.get("role") == "user"]
     relation = getattr(getattr(agent, "_turn_relation", None), "kind", None)
     if (not getattr(agent, "_qubitz_compact_context", False)
             or relation != "new_request"

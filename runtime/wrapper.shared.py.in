@@ -1832,6 +1832,13 @@ THINKING_EFFORT_DISPLAY_OPTIONS = THINKING_EFFORT_OPTIONS
                             raise ValueError("Each replacement must materially change the current file content.")
                         simulated = simulated.replace(old_text, new_text, 1)
                         normalized_replacements.append({"old_text": old_text, "new_text": new_text})
+                    if correcting_saved_code and target.suffix.casefold() == ".py":
+                        from runtime.creation_verifier import reject_new_unbound_python_names
+
+                        try:
+                            reject_new_unbound_python_names(proposal_snapshots[str(target)], simulated, str(target))
+                        except SyntaxError as exc:
+                            raise ValueError(f"Automatic repair is not valid Python: {exc.msg}") from exc
                     resolved_targets.add(target)
                     patches.append(
                         {
@@ -2322,6 +2329,7 @@ def _structured_evidence_urls(value: Any) -> list[str]:
                     args=(prompt, self._active_gui_run_id),
                     daemon=True,
                 )
+                self._qubitz_foreground_worker = worker
                 worker.start()
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:0c3be322d53e2d20> module/ClassDef:LocalOnlyApp:0/FunctionDef:_build_agent_runner_class:0/ClassDef:EnhancedAgentRunner:0/FunctionDef:_is_retryable_final_answer:0/Assign:Name(id='lowered', ctx=Store()):0
@@ -3122,6 +3130,13 @@ NETWORK_MODE_ONLINE = "online"
                 "apply_text_patch", "apply_text_patches", "apply_docx_text_patch",
                 "apply_notebook_text_patch", "apply_spreadsheet_cell_patch",
             }:
+                if getattr(broker, "_qubitz_implicit_artifact", None):
+                    if broker._qubitz_implicit_patch_started and not broker.transaction_changed_hashes:
+                        return self._error_result({
+                            "status": "implicit_patch_outcome_unverified", "dispatch_attempted": False,
+                            "reason": "A prior patch attempt has no verified result; do not replay it.",
+                        })
+                    broker._qubitz_implicit_patch_started = True
                 result = await self._call_broker_bound_patch_tool(name, arguments, broker)
             elif name in {"start_project_mcp_server", "stop_project_mcp_server", "read_project_mcp_server_log"} or (
                 name in {"list_project_mcp_tools", "call_project_mcp_tool"} and arguments.get("server_id")
@@ -5871,6 +5886,9 @@ def _patch_streaming_chat(base: Any) -> None:
         self.config._qubitz_effective_num_ctx = self.config.num_ctx
 
     def _ensure_model_with_context(self: Any, *args: Any, **kwargs: Any) -> str:
+        from runtime.dynamic_context import status_line
+        from runtime.startup_progress import report
+
         # Restore the requested launch ceiling, not a previous server's fit result.
         configured = getattr(self.config, "num_ctx", None)
         if (configured == getattr(self.config, "_qubitz_effective_num_ctx", None)
@@ -5885,6 +5903,7 @@ def _patch_streaming_chat(base: Any) -> None:
             self._qubitz_reasoning_only_turn = None
         self._qubitz_reasoning_model = resolved
         _sync_loaded_context(self)
+        report(status_line(self).removesuffix("."))
         return resolved
 
     def _user_message_with_context(self: Any, prompt: str, repo_context: str, active_skills: Any = None) -> str:
@@ -6124,10 +6143,27 @@ def _patch_streaming_chat(base: Any) -> None:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             payload.pop("reasoning_effort", None)
 
-    def _apply_template_reasoning(self: Any, payload: dict[str, Any]) -> None:
-        from runtime.reasoning_controls import apply_template_reasoning_controls
+    def _apply_template_reasoning(self: Any, payload: dict[str, Any], *, focused_patch: bool = False) -> str | None:
+        from runtime.reasoning_controls import (
+            apply_short_creation_effort, apply_template_reasoning_controls, short_creation_planning,
+        )
 
-        apply_template_reasoning_controls(payload, getattr(self, "_qubitz_reasoning_capabilities", {}))
+        capabilities = getattr(self, "_qubitz_reasoning_capabilities", {})
+        owner = _request_owner()
+        broker = getattr(owner, "_tool_permission_broker", None)
+        route = getattr(getattr(owner, "_route_decision", None), "selected_route", "")
+        planning = None
+        write_only = (payload.get("tool_choice") != "none"
+                      and {(tool.get("function") or {}).get("name") for tool in payload["tools"]} == {"write_file"})
+        response_format = payload.get("response_format") or {}
+        creation_schema = (response_format.get("json_schema") or {}).get("name") == "qubitz_new_text_file"
+        if focused_patch:
+            planning = apply_short_creation_effort(payload, capabilities)
+        elif (broker is not None and (write_only or creation_schema)
+                and short_creation_planning(broker, route, broker.current_prompt or "")):
+            planning = apply_short_creation_effort(payload, capabilities)
+        apply_template_reasoning_controls(payload, capabilities)
+        return planning
 
     def _apply_route_chat_template(payload: dict[str, Any]) -> None:
         from runtime.recovery_protocol import validate_tool_history
@@ -6222,11 +6258,18 @@ def _patch_streaming_chat(base: Any) -> None:
         _apply_route_chat_template(payload)
         _apply_file_creation_schema(self, payload, kwargs)
         _apply_recovery_template_prefill(self, payload)
-        _apply_template_reasoning(self, payload)
+        _apply_template_reasoning(self, payload, focused_patch=bool(kwargs.get("_qubitz_focused_patch")))
         from runtime.file_draft import phase
+        from runtime.startup_progress import WaitingStatus
 
-        phase("Awaiting model")
-        raw = self._call_with_fallback("post_json", "/v1/chat/completions", payload)
+        owner = _request_owner()
+        status = getattr(owner, "_active_callback", None)
+        phase("Awaiting model response")
+        with WaitingStatus(
+            (lambda message: status("status", message)) if callable(status) else None,
+            "Waiting for model response; per-phase progress is unavailable on this transport",
+        ):
+            raw = self._call_with_fallback("post_json", "/v1/chat/completions", payload)
         _check_user_cancellation()
         return _normalize_chat_response(self, raw, payload)
 
@@ -6271,7 +6314,7 @@ def _patch_streaming_chat(base: Any) -> None:
         _apply_route_chat_template(payload)
         _apply_file_creation_schema(self, payload, kwargs)
         _apply_recovery_template_prefill(self, payload)
-        _apply_template_reasoning(self, payload)
+        planning = _apply_template_reasoning(self, payload, focused_patch=bool(kwargs.get("_qubitz_focused_patch")))
         content_parts: list[str] = []
         pending_parts: list[str] = []
         pending_chars = 0
@@ -6292,6 +6335,7 @@ def _patch_streaming_chat(base: Any) -> None:
         request_id = uuid4().hex
         from runtime.file_draft import StreamDraft, phase
         from runtime.generation_telemetry import LiveTokenMeter, prompt_progress
+        from runtime.startup_progress import WaitingStatus
 
         progress_context = globals().get("_TOOL_CALL_CONTEXT")
         progress_broker = progress_context.get() if progress_context is not None else None
@@ -6300,9 +6344,23 @@ def _patch_streaming_chat(base: Any) -> None:
         last_prefill = (-1, 0)
         prefill_started = last_prefill_status_at = time.monotonic()
         prefill_callback = getattr(progress_broker, "callback", None)
+        if callable(prefill_callback) and planning in {"low", "budget_requested", "unverified"}:
+            message = {
+                "low": "Short planning: requested low effort through the verified chat-template control.",
+                "budget_requested": "Short planning: requested a reasoning budget; backend enforcement is not verified.",
+                "unverified": "Short planning: no supported reasoning control was verified for this request.",
+            }[planning]
+            with suppress(Exception):
+                prefill_callback("status", message)
+        waiting = WaitingStatus(
+            (lambda message: prefill_callback("status", message)) if callable(prefill_callback) else None,
+            "Waiting for first model output; the backend has not reported prompt progress",
+        )
+        planning_started = None
+        planning_reported = False
         if getattr(self, "_qubitz_backend_identity", {}).get("supports_prompt_progress") is True:
             payload["return_progress"] = True
-        phase("Awaiting model")
+        phase("Awaiting first model output")
         progress = LiveTokenMeter(request_id, getattr(progress_broker, "callback", None))
         self._qubitz_pending_decode_speed = None
         progress.update(phase="prefill")
@@ -6333,7 +6391,7 @@ def _patch_streaming_chat(base: Any) -> None:
                                 "apply_text_patches", "write_file", "call_project_mcp_tool"})
         try:
             _check_user_cancellation()
-            with _http_client() as client, _cancellable_request() as options:
+            with waiting, _http_client() as client, _cancellable_request() as options:
                 options = {**options, "headers": {**options.get("headers", {}), "X-Qubitz-Request-Id": request_id}}
                 with client.stream(
                     "POST",
@@ -6390,6 +6448,7 @@ def _patch_streaming_chat(base: Any) -> None:
                             usage = event["usage"]
                         prefill = prompt_progress(event) if not generated else None
                         if prefill is not None and prefill[0] > last_prefill[0]:
+                            waiting.close()
                             observed("prefill")
                             last_prefill = prefill
                             processed, total = prefill
@@ -6409,11 +6468,26 @@ def _patch_streaming_chat(base: Any) -> None:
                         finish_reason = choice.get("finish_reason") or finish_reason
                         delta = choice.get("delta") or {}
                         if not generated and any(delta.get(key) for key in ("reasoning_content", "content", "tool_calls")):
+                            waiting.close()
                             generated = True
                             observed("decode")
                             phase("Generating")
                         reasoning = delta.get("reasoning_content")
                         if isinstance(reasoning, str) and reasoning:
+                            if planning in {"budget_requested", "unverified"} and not planning_reported and not (
+                                content_parts or tool_parts or delta.get("content") or delta.get("tool_calls")
+                            ):
+                                now = time.monotonic()
+                                if planning_started is None:
+                                    planning_started = now
+                                elif now - planning_started >= 120:
+                                    planning_reported = True
+                                    if callable(prefill_callback):
+                                        with suppress(Exception):
+                                            prefill_callback(
+                                                "status", "The model is still planning; no file tool call has arrived. "
+                                                "A short planning control was not verified for this backend.",
+                                            )
                             reasoning_received = reasoning_received or bool(reasoning.strip())
                             reasoning_parts.append(reasoning)
                             reasoning_chars += len(reasoning)
@@ -7484,6 +7558,63 @@ def _patch_streaming_chat(base: Any) -> None:
     def _chat_with_transient_retry(self: Any, **kwargs: Any) -> dict[str, Any]:
         context = globals().get("_TOOL_CALL_CONTEXT")
         broker = context.get() if context is not None else None
+        focus = getattr(broker, "_qubitz_focused_repair", None)
+        if focus is not None and kwargs.get("tools"):
+            from runtime.focused_repairs import committed
+
+            def partial(reason):
+                broker.no_progress_recovery_exhausted = True
+                return {"message": {"role": "assistant", "content": reason, "tool_calls": []},
+                        "finish_reason": "stop"}
+
+            if committed(broker, focus):
+                return {"message": {"role": "assistant", "content": "The bound patch was saved.", "tool_calls": []},
+                        "finish_reason": "stop"}
+            if getattr(broker, "_qubitz_focused_repair_sent", False):
+                return partial("No edit verified on the bound target; no further repair was submitted.")
+            if not focus.current(broker):
+                return partial("No edit applied: the bound snapshot changed before dispatch.")
+            patch_tools = [item for item in kwargs["tools"]
+                           if (item.get("function") or {}).get("name") == focus.tool]
+            if len(patch_tools) != 1:
+                return partial("No edit applied: the authorized patch tool was unavailable.")
+            messages = focus.messages()
+            if messages is None:
+                return partial("No edit applied: the focused request exceeded its input budget.")
+            broker._qubitz_focused_repair_sent = True
+            budget = min(4096, max(1, int(kwargs["num_predict"])))
+            request = {**kwargs, "messages": messages, "tools": patch_tools,
+                       "num_predict": budget, "_qubitz_focused_patch": True}
+            choice = {"type": "function", "function": {"name": focus.tool}}
+            saved_choice = getattr(stream_state, "forced_tool_choice", None)
+            emit = getattr(broker, "callback", None)
+            try:
+                if callable(emit):
+                    emit("status", "Focused repair request bytes: "
+                         f"system={len(messages[0]['content'].encode('utf-8'))}, "
+                         f"sent message text={sum(len(item['content'].encode('utf-8')) for item in messages)}, "
+                         f"snapshot={focus.source_bytes}, "
+                         f"tool schema={len(json.dumps(patch_tools, ensure_ascii=False).encode('utf-8'))}.")
+                stream_state.forced_tool_choice = choice
+                response = _chat_with_transport_retry(self, **request)
+                if (response.get("message") or {}).get("tool_calls"):
+                    return response
+                retry = focus.messages(retry=True)
+                if (response.get("finish_reason") not in {"length", "max_tokens", "stop"}
+                        or retry is None or not focus.current(broker)
+                        or not broker.action_progress.reserve_recovery("native")):
+                    return partial("No edit applied: the model did not send a complete native patch, "
+                                   "and a safe compact retry was unavailable.")
+                stream_state.forced_tool_choice = choice
+                if callable(emit):
+                    emit("status", "No patch was dispatched. Retrying once with the same verified snapshots; "
+                         f"sent message text={sum(len(item['content'].encode('utf-8')) for item in retry)} bytes.")
+                response = _chat_with_transport_retry(self, **{**request, "messages": retry})
+                if (response.get("message") or {}).get("tool_calls"):
+                    return response
+                return partial("No edit applied: the bounded retry did not produce a complete native patch.")
+            finally:
+                stream_state.forced_tool_choice = saved_choice
         if (
             broker is not None
             and kwargs.get("tools")
@@ -9899,7 +10030,7 @@ def _sampling_profile_for_route(
         family_name = "glm_5_3_flash"
         profiles = _uniform((1.00, 0.95, 0, 0.0, 1.0, 0.0))
     elif "glm-4.7" in resolved_model:
-        family_name = "glm_4_7_huihui" if "huihui" in resolved_model else "glm_4_7"
+        family_name = "glm_4_7"
         profiles = _uniform((1.00, 0.95, 0, 0.0, 1.0, 0.0))
         profiles["mcp_tool"] = (0.70, 1.00, 0, 0.0, 1.0, 0.0)
         profiles["coding_edit"] = profiles["mcp_tool"]
@@ -9960,9 +10091,6 @@ def _sampling_profile_for_route(
         profiles = _uniform((1.00, 1.00, 0, 0.0, 1.0, 0.0))
         profiles["simple_question"] = (0.70, 1.00, 0, 0.0, 1.0, 0.0)
         profiles["brainstorming_explanation"] = profiles["simple_question"]
-    elif "xorton" in resolved_model or "xortron" in resolved_model:
-        family_name = "xorton"
-        profiles = _uniform((0.70, 1.00, 0, 0.0, 1.0, 0.0))
 
     temperature, top_p, top_k, min_p, repeat_penalty, presence_penalty = profiles[route_name]
     return (
@@ -11780,7 +11908,7 @@ def _score_implicit_entrypoint_capabilities(prompt: str, candidate_path: Path) -
                 harness = scoped_harness.strip()
                 harness_bytes = len(harness.encode("utf-8")) if harness and harness in rendered_prompt else 0
                 label = "Compact edit" if compact_edit else "Named-file"
-                status("status", f"{label} system prompt bytes: total={len(system_prompt.encode('utf-8'))}, "
+                status("status", f"{label} prepared system prompt before request shaping: {len(system_prompt.encode('utf-8'))} bytes, "
                        f"harness={harness_bytes}, tool policy={len(contract_section.encode('utf-8'))}, "
                        f"workspace memory={len(discovery_section.encode('utf-8'))}.")
             return system_prompt
@@ -15208,11 +15336,18 @@ def _install_gui_run_controls(app: LocalOnlyApp) -> None:
             self.agent.request_cancel()
             self.root.withdraw()
             finished = threading.Event()
+            close_state = {"finished": finished, "error": None}
+            self._qubitz_close_state = close_state
+            worker = getattr(self, "_qubitz_foreground_worker", None)
             transition = getattr(self, "_qubitz_workspace_transition", None)
             close_agent = self.agent
 
             def cleanup() -> None:
                 try:
+                    if worker is not None:
+                        worker.join(timeout=120)
+                        if worker.is_alive():
+                            raise TimeoutError("Foreground cancellation did not settle before close")
                     if transition is not None:
                         transition["finished"].wait()
                         replacement = transition.get("agent")
@@ -15225,6 +15360,7 @@ def _install_gui_run_controls(app: LocalOnlyApp) -> None:
                     else:
                         close_agent.reset_runtime()
                 except Exception as exc:  # noqa: BLE001 - Cleanup failures must be reported before the GUI exits.
+                    close_state["error"] = f"{type(exc).__name__}: {exc}"
                     print(f"[warning] Qubitz close cleanup failed: {exc}", file=sys.stderr)
                 finally:
                     finished.set()
@@ -18125,7 +18261,9 @@ def _tool_annotations(base: Any, name: str) -> Any:
         ) -> tuple[bool | None, str] | None:
             broker = self._tool_permission_broker
             from runtime.verification_discovery import VerificationDiscoveryUnavailable
-            from runtime.workflow import current_creations
+            from runtime.workflow import (
+                code_behavior_checked, current_creations, scoped_creation_behavior_verified, scoped_numeric_checks,
+            )
 
             creations = current_creations(broker)
             committed_hashes = {**creations, **broker.transaction_changed_hashes}
@@ -18137,11 +18275,7 @@ def _tool_annotations(base: Any, name: str) -> Any:
             rerun_name = same_python_request(prompt)
             if rerun_name and {"entrypoint_executed", "test_command_executed", "tests"}.intersection(missing):
                 return await self._rerun_bound_python_command(rerun_name, committed_hashes)
-            if "tests" not in required or "tests" not in missing:
-                return None
             explicit_tests = bool(_requested_test_entrypoints(prompt)) or _requests_test_execution(prompt)
-            if not explicit_tests and all(Path(path).suffix.lower() == ".json" for path in committed_hashes):
-                return None
             if not explicit_tests and not broker.creation_targets and broker.follow_up_repair_prompt:
                 from runtime.creation_verifier import verify_committed_tk_edit
 
@@ -18151,6 +18285,22 @@ def _tool_annotations(base: Any, name: str) -> Any:
                 )
                 if startup is not None:
                     return None, f"Saved the requested edit. {startup}"
+            if "tests" not in required or "tests" not in missing:
+                paths = set(committed_hashes)
+                if (not creations and "changed_files" in required and not missing
+                        and not explicit_tests and self._llm is not None
+                        and all(Path(path).suffix.casefold() == ".py" for path in committed_hashes)
+                        and not code_behavior_checked(broker, paths)
+                        and not scoped_creation_behavior_verified(broker, paths)
+                        and not scoped_numeric_checks(broker, paths)):
+                    from runtime.behavioral_checks import verify_numeric_edit
+
+                    return await verify_numeric_edit(
+                        self, prompt, callback, explicit_tests=False, decode=_decode_text_preserving_encoding,
+                    )
+                return None
+            if not explicit_tests and all(Path(path).suffix.lower() == ".json" for path in committed_hashes):
+                return None
             if broker.creation_targets:
                 # A new artifact does not authorize discovery or substitution of another suite.
                 test_targets = _requested_test_entrypoints(prompt)
@@ -18198,6 +18348,10 @@ def _tool_annotations(base: Any, name: str) -> Any:
             try:
                 async with base.MCPHost(self.workspace) as host:
                     await host.list_tools()
+                    self._raise_if_cancelled()
+                    if (broker.turn_id != verification_turn or broker.workspace_generation != verification_generation
+                            or _current_file_hashes(committed_hashes) != committed_hashes):
+                        return None, "The saved revision changed before verification; no test was run."
                     evidence_count = broker.tool_result_count
                     test_result = await host.call_tool("run_existing_entrypoint", test_arguments)
             except Exception as exc:
@@ -20350,8 +20504,10 @@ def _install_pinned_llamacpp_runtime(base: Any) -> None:
         base._QUBITZ_PINNED_LLAMACPP_RUNTIME_INSTALLED = True
         return
 
-    stable_release = "v0.2.0"
-    pinned_tag = "b10566"
+    stable_release = "v1.1.1"
+    pinned_tag = "b12977"
+    previous_stable_release = "v0.2.0"
+    previous_stable_tag = "b10566"
     previous_tag = "b10549"
     channel_name = "QUBITZ_LLAMA_CPP_RUNTIME_CHANNEL"
     channel = os.environ.get(channel_name, "pinned").strip().lower()
@@ -20367,6 +20523,10 @@ def _install_pinned_llamacpp_runtime(base: Any) -> None:
         selected_channel = "previous"
         selected_tag = previous_tag
         selected_release = previous_tag
+    elif channel in {"previous-stable", previous_stable_release, previous_stable_tag}:
+        selected_channel = "previous-stable"
+        selected_tag = previous_stable_tag
+        selected_release = previous_stable_release
     elif channel in {"", "pinned", "stable", stable_release, pinned_tag}:
         selected_channel = "pinned"
         selected_tag = pinned_tag
@@ -20374,7 +20534,8 @@ def _install_pinned_llamacpp_runtime(base: Any) -> None:
     else:
         raise RuntimeError(
             f"Unsupported {channel_name}={channel!r}; use 'pinned', {stable_release!r}, "
-            f"{pinned_tag!r}, 'previous', {previous_tag!r}, or 'legacy'."
+            f"{pinned_tag!r}, 'previous-stable', {previous_stable_tag!r}, "
+            f"'previous', {previous_tag!r}, or 'legacy'."
         )
 
     def _pinned_runtime_dir(workspace: Path) -> Path:
@@ -20384,6 +20545,11 @@ def _install_pinned_llamacpp_runtime(base: Any) -> None:
         f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{selected_tag}"
     )
     base.llamacpp_runtime_dir = _pinned_runtime_dir
+    if selected_tag == pinned_tag:
+        def _pinned_native_runtime_dir(workspace: Path) -> Path:
+            return workspace / ".cache" / f"llama.cpp-linux-{selected_tag}"
+
+        base.llamacpp_native_runtime_dir = _pinned_native_runtime_dir
     base.QUBITZ_LLAMACPP_RUNTIME_CHANNEL = selected_channel
     base.QUBITZ_LLAMACPP_RUNTIME_RELEASE = selected_release
     base.QUBITZ_LLAMACPP_RUNTIME_TAG = selected_tag
@@ -22964,6 +23130,16 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             from runtime.workflow import focused_bound_text_edit
 
             broker = self._tool_permission_broker
+            instruction, marker, diagnostic = prompt.partition("Saved-code diagnostics: tk widget construction failed:")
+            targets = tuple(broker.transaction_explicit_file_targets)
+            if (marker and len(targets) == 1 and broker.follow_up_repair_prompt
+                    and broker.follow_up_outcome_feedback and len(instruction) <= 300
+                    and Path(targets[0]).name in diagnostic
+                    and not _explicit_file_reference_tokens(base, instruction)
+                    and not _requests_test_execution(prompt)):
+                repair_intent = _analyze_semantic_intent(instruction)
+                if repair_intent.requests("edit") and not repair_intent.scoped_prohibitions:
+                    return focused_bound_text_edit(broker, repair_intent, bound_startup_diagnostic=True), None
             semantic = _analyze_semantic_intent(prompt)
             refs = _explicit_file_reference_tokens(base, prompt)
             if "execute" not in semantic.requested_actions:
@@ -22997,7 +23173,8 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
 
             broker = self._tool_permission_broker
             binding = getattr(self, "_qubitz_active_python_rerun", None)
-            unavailable = "Saved the requested edit; the exact previous command was not rerun. No substitute was run."
+            saved = "Saved the requested edit. " if committed_hashes else ""
+            unavailable = saved + "The exact previous command was not rerun. No substitute was run."
             semantic = broker.task_intent.semantic
             if (not binding or self._qubitz_rerun_dispatched or broker.access_mode != ACCESS_MODE_FULL
                     or not semantic.requests("execute") or {"execute", "tool_use"} & semantic.prohibited_actions
@@ -23035,13 +23212,13 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                 result = await asyncio.to_thread(execute)
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 self._raise_if_cancelled()
-                return None, "Saved the edit; the bound command did not return a verified result. It was not replayed."
+                return None, saved + "The bound command did not return a verified result. It was not replayed."
             if result is None:
                 return None, unavailable
             code = result.get("returncode")
             if (not verified_wait(result.get("execution_receipt"), code) or broker.turn_id != turn
                     or broker.workspace_generation != generation or _current_file_hashes(committed_hashes) != committed_hashes):
-                return None, "Saved the edit; the command result could not be tied to the current saved revision."
+                return None, saved + "The command result could not be tied to the current saved revision."
             categories = ["entrypoint_executed"]
             if _requested_test_entrypoints(f"Run {Path(binding['target']).name}"):
                 categories.append("test_command_executed")
@@ -23051,16 +23228,19 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                                     "tool": "wrapper_direct_existing_entrypoint", "success": code == 0,
                                     "categories": categories, "execution_verified": True, "return_code": code,
                                     "evidence_path": binding["target"], "cwd": str(root), "command": binding["command"],
+                                    "python_rerun_binding": binding if baseline == generation else None,
                                     "execution_receipt": result["execution_receipt"], "source_hashes": committed_hashes,
                                     "stdout": str(result.get("stdout") or "")[-4000:],
                                     "stderr": str(result.get("stderr") or "")[-4000:]})
-            return code == 0, f"Saved the edit and reran the verified previous command once. Exit code: {code}."
+            return code == 0, saved + f"Reran the verified previous command once. Exit code: {code}."
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:a8d7d69c688f0e11> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedAgentRunner:0/AsyncFunctionDef:_run_async:0
         async def _run_async(self, prompt: str, callback: Callable[[str, str], None] | None = None) -> str:
             from runtime.overwrite_confirmation import PendingOverwrite, looks_like_overwrite_reply, overwrite_reply
             from runtime import browser_handoff, project_workflows
-            from runtime.bound_followups import prior_field_path, read_binding
+            from runtime.bound_followups import (
+                artifact_edit_reference, prior_artifact_target, prior_field_path, read_binding, standalone_python_rerun,
+            )
             from runtime.retrieval import PendingProjectGoal, RetrievalLimit, project_overview, requests_project_workflow
 
             _install_model_storage_preflight(base)
@@ -23149,9 +23329,20 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             self._active_qfile_path = qfile_path
             self._active_qfiles_paths = tuple(recent_paths) if "qfiles" in aliases else ()
             previous_task = {} if confirmed_overwrite is not None else getattr(self, "_last_actionable_task", {})
+            artifact_target = None
+            if (confirmed_overwrite is None and not aliases and not field_path
+                    and not _explicit_file_reference_tokens(base, observed_prompt)
+                    and artifact_edit_reference(observed_prompt, _analyze_semantic_intent(observed_prompt))):
+                artifact_target = prior_artifact_target(self.workspace, previous_task)
+                if artifact_target is None or artifact_target.suffix.casefold() not in base.TEXT_SUFFIXES:
+                    return early_answer("Which workspace file should I edit? Name its path; no files were changed.")
+                relative = artifact_target.relative_to(self.workspace.resolve()).as_posix()
+                if any(character in relative for character in "`\r\n"):
+                    return early_answer("Name the exact workspace file to edit. No files were changed.")
+                prompt = f"Edit `{relative}`.\n{prompt}"
             self._exact_target_context_ready = False
             correction = None
-            if previous_task.get("workspace") == str(self.workspace.resolve()):
+            if artifact_target is None and previous_task.get("workspace") == str(self.workspace.resolve()):
                 previous_answer = next((
                     str(item.get("content") or "") for item in reversed(getattr(self, "history", []))
                     if item.get("role") == "assistant"
@@ -23191,7 +23382,7 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             prior_paths = tuple(previous_task.get("paths", ())) if previous_task.get(
                 "workspace"
             ) == str(self.workspace.resolve()) else ()
-            implicit_revision = _implicit_artifact_revision_request(prompt, prior_paths)
+            implicit_revision = artifact_target is not None or _implicit_artifact_revision_request(prompt, prior_paths)
             if implicit_revision and not self._turn_relation.depends_on_prior:
                 self._turn_relation = base.replace(
                     self._turn_relation,
@@ -23209,6 +23400,8 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                         if target.is_relative_to(self.workspace.resolve()) and os.path.lexists(target):
                             verified_prior_paths.append(str(target))
                 self._active_follow_up_paths = tuple(sorted(set(verified_prior_paths), key=str.casefold))
+            if artifact_target is not None:
+                self._active_follow_up_paths = (str(artifact_target),)
             if field_path:
                 self._active_follow_up_paths = (field_path,)
                 self._turn_relation = base.replace(self._turn_relation, kind="follow_up",
@@ -23434,6 +23627,8 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             self._focused_missing_postconditions = frozenset()
             self._active_discovery_context = ""
             self._tool_permission_broker.begin_turn(prompt, callback, confirmed_overwrite=confirmed_overwrite)
+            self._tool_permission_broker._qubitz_implicit_artifact = artifact_target
+            self._tool_permission_broker._qubitz_implicit_patch_started = False
             self._qubitz_rerun_base_generation = self._tool_permission_broker.workspace_generation
             self._tool_permission_broker._qubitz_bound_field_path = field_path
             self._tool_permission_broker._qubitz_original_artifact_prompt = observed_prompt
@@ -23568,6 +23763,9 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             )
             broker = self._tool_permission_broker
             broker._focused_edit_revisions = {}
+            broker._compact_startup_repair = False
+            broker._qubitz_focused_repair = None
+            broker._qubitz_focused_repair_sent = False
             retrieval_skipped_routes = {
                 "simple_answer",
                 "dependency_install",
@@ -23617,12 +23815,25 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                             digest = hashlib.sha256(data).hexdigest()
                             body, _, _ = _decode_text_preserving_encoding(data, path.name)
                             originals[key] = {"data": data, "mode": stat_after.st_mode, "sha256": digest}
+                            excerpt_note = ""
+                            if len(targets) == 1 and "Saved-code diagnostics: tk widget construction failed:" in raw:
+                                from runtime.recovery_protocol import traceback_repair_excerpt
+
+                                excerpt = traceback_repair_excerpt(body, path, raw)
+                                if excerpt is not None:
+                                    (start, end), shown = excerpt
+                                    body = shown
+                                    excerpt_note = f"Diagnostic excerpt, original lines {start}-{end}.\n"
                             excerpts.append(f"Path: {path.relative_to(broker.workspace).as_posix()}\n"
-                                            f"expected_sha256: {digest}\n{_fence_untrusted_workspace_content(body)}")
+                                            f"expected_sha256: {digest}\n{excerpt_note}{_fence_untrusted_workspace_content(body)}")
                             remaining -= len(data)
                     except (OSError, ValueError):
                         excerpts.clear()
                     if excerpts:
+                        broker._compact_startup_repair = bool(
+                            len(targets) == 1 and broker.follow_up_outcome_feedback
+                            and "Saved-code diagnostics: tk widget construction failed:" in raw
+                        )
                         for key, snapshot in originals.items():
                             broker.transaction_originals.setdefault(key, snapshot)
                             broker.transaction_snapshot_hashes[key] = snapshot["sha256"]
@@ -23792,6 +24003,14 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                     ),
                     constrained_output=constrained_output,
                 )
+                from runtime.reasoning_controls import short_creation_planning
+
+                active_broker = self._tool_permission_broker
+                creation_prompt = active_broker.current_prompt or pass_prompt
+                if thinking_budget is not None and short_creation_planning(active_broker, selected_route, creation_prompt):
+                    thinking_budget = min(thinking_budget, 2048)
+                    if native_effort == "xhigh":
+                        native_effort = "medium"
                 base.set_qubitz_reasoning_budget(thinking_budget)
                 base.set_qubitz_reasoning_mode(native_effort)
                 base.set_qubitz_chat_template_kwargs(template_kwargs)
@@ -24191,9 +24410,19 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                 elif captured_scalar is not None:
                     rendered_answer = captured_scalar
                 elif not (workflow_response or browser_response) and _unexecuted_tool_call_name(str(rendered_answer), ()):
-                    rendered_answer = await run_scalar_format_pass("answer without tool markup", rendered_answer)
-                    if _unexecuted_tool_call_name(str(rendered_answer), ()):
-                        rendered_answer = "Unable to deliver a verified answer: the model returned an unexecuted tool request."
+                    action_requested = bool(
+                        self._bound_follow_up_repair or self._tool_permission_broker.task_intent.semantic.requested_actions
+                        .intersection(_SEMANTIC_SIDE_EFFECT_ACTIONS)
+                    )
+                    if action_requested:
+                        rendered_answer = (
+                            "The model returned tool-call text instead of executing the requested action. "
+                            "No result from that tool text was verified."
+                        )
+                    else:
+                        rendered_answer = await run_scalar_format_pass("answer without tool markup", rendered_answer)
+                        if _unexecuted_tool_call_name(str(rendered_answer), ()):
+                            rendered_answer = "Unable to deliver a verified answer: the model returned an unexecuted tool request."
                 scalar_contract = None if workflow_response or browser_response else explicit_scalar_answer_contract()
                 if scalar_contract and captured_scalar is None and self._cancel_source != "user" and receipt_answer is None:
                     if violates_scalar_answer_contract(rendered_answer, scalar_contract):
@@ -24351,6 +24580,9 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                     elif self._cancel_source and self._cancel_source != "wrapper_verified_completion":
                         stop_reason = "Stopped by the wrapper. "
                     blocker = str(getattr(self._tool_permission_broker, "_file_creation_blocker", "")).strip()
+                    if ("changed_files" in missing and artifact_target is not None
+                            and self._tool_permission_broker._qubitz_implicit_patch_started):
+                        blocker = "The patch attempt did not return a verified result; no action was replayed."
                     blocker_text = (
                         f"\nBlocker: {blocker[:600]}"
                         if blocker and missing.intersection({"changed_files", "created_outputs"}) else ""
@@ -24444,13 +24676,22 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                 self._last_referenced_artifacts = recent_artifacts
                 self._last_referenced_request_index = self._alias_request_index if recent_artifacts else 0
                 retained_paths = verified_paths or list(self._active_follow_up_paths)
+                artifact_paths = sorted({
+                    str(path)
+                    for row in self._tool_permission_broker._current_turn_evidence()
+                    if row.get("success") and "changed_files" in row.get("categories", ())
+                    for path in row.get("paths", ()) if path
+                }, key=str.casefold)
+                if (not artifact_paths and self._turn_relation.depends_on_prior
+                        and previous_task.get("workspace") == str(self.workspace.resolve())):
+                    artifact_paths = list(previous_task.get("artifact_paths", ()))
                 mcp_bindings = {**follow_up_bindings, **self._tool_permission_broker.current_mcp_bindings}
                 if semantic.requests("create", "edit", "copy", "move", "delete", "mcp_call", "mcp_discover", "start", "stop", "open_browser") or mcp_bindings or (
                     self._turn_relation.depends_on_prior and retained_paths
                 ):
                     self._last_actionable_task = {
                         "workspace": str(self.workspace.resolve()), "prompt": history_prompt,
-                        "paths": retained_paths,
+                        "paths": retained_paths, "artifact_paths": artifact_paths,
                         "behavior_evidence": behavior_evidence,
                         "mcp_bindings": mcp_bindings,
                         "mcp_invocations": dict(self._tool_permission_broker.mcp_invocations),
@@ -24527,6 +24768,16 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                 )
 
             try:
+                standalone_rerun = standalone_python_rerun(
+                    self.workspace, observed_prompt, self._qubitz_active_python_rerun,
+                )
+                if standalone_rerun and current_mode == ACCESS_MODE_FULL and semantic.requested_actions <= {"execute", "verify"}:
+                    if callback is not None:
+                        callback("status", "Checking the exact prior Python command; no model request is needed.")
+                    outcome, answer = await checked_operation(self._rerun_bound_python_command, standalone_rerun, {})
+                    if outcome is None:
+                        answer += "\n\n[Completion status: partial]"
+                    return await finalize_turn_answer(answer)
                 if receipt_answer is not None:
                     if callback is not None:
                         callback("status", "Returning the explicitly requested value from a verified captured receipt; no retrieval or model loading.")
@@ -24768,7 +25019,27 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                             "preflight_result": mcp_preflight_answer,
                         }, ensure_ascii=True))
                     )
-                source_context = await checked_operation(self._prefetch_named_source_context, prompt, callback)
+                from runtime.focused_repairs import bind as bind_focused_repair
+
+                focus = None
+                if (selected_route == "retrieval_plus_model" and self._bound_follow_up_repair
+                        and not _requests_test_execution(observed_prompt)
+                        and not _requested_test_entrypoints(observed_prompt)
+                        and previous_task.get("workspace") == str(self.workspace.resolve())):
+                    focus = bind_focused_repair(
+                        broker, observed_prompt, str(previous_task.get("prompt") or ""),
+                        decode=_decode_text_preserving_encoding,
+                        exact_targets=self._focused_edit_for_prompt(observed_prompt)[0],
+                    )
+                broker._qubitz_focused_repair = focus
+                if focus is not None:
+                    source_context = ""
+                    self._exact_target_context_ready = True
+                    self._qubitz_prefetched_file_context = ""
+                    if callback is not None:
+                        callback("status", "Bound current exact-file snapshots for a focused patch; broad context is not needed.")
+                else:
+                    source_context = await checked_operation(self._prefetch_named_source_context, prompt, callback)
                 read_answer = _verified_file_read_answer(self._tool_permission_broker, prompt, self._active_follow_up_paths)
                 if read_answer is not None:
                     return await finalize_turn_answer(read_answer)
@@ -24779,7 +25050,8 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                     self._build_focused_file_context = lambda _prompt: ""
                     self._build_metadata_or_lexical_context = lambda _prompt: ""
                     self.retriever.format_context = lambda _prompt: "Exact current-turn file snapshots already supplied; no repository embedding retrieval was needed."
-                if self._turn_relation.depends_on_prior and previous_task.get("workspace") == str(self.workspace.resolve()) and previous_task.get("evidence"):
+                if (focus is None and self._turn_relation.depends_on_prior
+                        and previous_task.get("workspace") == str(self.workspace.resolve()) and previous_task.get("evidence")):
                     receipt_context = _shorten(json.dumps(previous_task["evidence"], ensure_ascii=True, default=str), 12000)
                     effective_prompt += "\n\nHistorical tool receipts from this workspace, not current-state or causal proof:\n" + _fence_untrusted_workspace_content(receipt_context)
                 try:
@@ -24802,6 +25074,11 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                     } - {None}
                     raw_tool_name = _unexecuted_tool_call_name(answer, tuple(permitted_names))
                     pending_tool_action = self._tool_permission_broker.completion_report(prompt)[1]
+                    if ("changed_files" in pending_tool_action and artifact_target is not None
+                            and broker._qubitz_implicit_patch_started):
+                        return await finalize_turn_answer(
+                            "The follow-up did not return a verified edit result; no action was replayed."
+                        )
                     if (raw_tool_name and pending_tool_action
                             and not self._tool_permission_broker.action_progress.reserve_recovery("native")):
                         self._tool_permission_broker.no_progress_recovery_exhausted = True
@@ -25034,10 +25311,7 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                                 return await finalize_turn_answer(self._cancel_partial_answer)
                             else:
                                 raise
-                if (
-                    self._tool_permission_broker.transaction_changed_hashes
-                    and {"tests", "test_command_executed"}.intersection(self._tool_permission_broker.completion_report(prompt)[1])
-                ):
+                if self._tool_permission_broker.transaction_changed_hashes:
                     # An internal model interrupt can skip the normal post-edit handoff.
                     committed_verification = await checked_operation(
                         self._wrapper_verify_committed_transaction,
@@ -27220,6 +27494,8 @@ _EMBEDDED_UNTRUSTED_CONTEXT_OLD = '    def format_context(self, query: str) -> s
             command.extend(["--num-ctx", str(config.ollama_num_ctx)])
         elif hasattr(config, "num_ctx"):
             command.extend(["--num-ctx", str(config.num_ctx)])
+        if getattr(config, "dynamic_context", True) is False:
+            command.append("--no-dynamic-context")
         if hasattr(config, "ollama_num_predict"):
             command.extend(["--num-predict", str(config.ollama_num_predict)])
         elif hasattr(config, "num_predict"):
@@ -35583,7 +35859,11 @@ def _explicit_saved_file_contracts(broker: Any, prompt: str) -> dict[str, dict[s
             from runtime.bound_followups import same_python_request
 
             rerun_pending = same_python_request(self.current_prompt) and {"test_command_executed", "entrypoint_executed"}.intersection(missing)
-            if ("tests" in required and "tests" in missing) or rerun_pending:
+            from runtime.focused_repairs import committed as focused_patch_committed
+
+            focus = getattr(self, "_qubitz_focused_repair", None)
+            focused_handoff = focus is not None and focused_patch_committed(self, focus)
+            if ("tests" in required and "tests" in missing) or rerun_pending or focused_handoff:
                 self.transaction_recovery_interrupt_requested = True
                 self._emit(
                     "Atomic edit committed; handing control to wrapper-owned test verification before another model step."
@@ -35593,6 +35873,7 @@ def _explicit_saved_file_contracts(broker: Any, prompt: str) -> dict[str, dict[s
             self.current_prompt
             and self.completion_interrupt_enabled
             and not self.verified_completion_requested
+            and not self.transaction_recovery_interrupt_requested
         ):
             required, missing = self.completion_report(self.current_prompt)
             if (normalized in mutation_tools and success and verified_paths
@@ -35743,9 +36024,11 @@ def _classify_turn_relation(
         " ",
         lowered,
     )
-    contextual_reference = bool(
+    from runtime.bound_followups import mentions_prior_artifact
+
+    contextual_reference = mentions_prior_artifact(reference_text) or bool(
         re.search(
-            r"\b(?:it|that|these|those|they|them|former|latter|above|previous|earlier|"
+            r"\b(?:it|its|that|these|those|they|them|former|latter|above|previous|earlier|"
             r"(?:your\s+)?(?:last|latest|previous)\s+(?:answer|reply|response|output|result|fix|repair|edit|change|patch|write|creation|invocation|tool\s+(?:call|invocation))|"
             r"same (?:one|file|task|request|answer|approach|model|result))\b|"
             r"\b(?:file|script|html|page|document|artifact|output|report|chart|notebook)\s+"

@@ -33,9 +33,9 @@ is also available in the 72 GB VRAM+ tier.
 
 ### Optional MTP
 
-MTP is off by default. In the GUI, enable it and select `Shared Q4` or
-`Shared Q8` to choose the matching draft-head file. The head must already be
-cached. If the compatible runtime is missing, Qubitz can prepare the pinned
+On a default Qubitz-owned launch, MTP selects a cached `Shared Q8` head first,
+then `Shared Q4`. Without a cached head it starts off. Use the GUI toggle and
+head selector to change that choice. If the compatible runtime is missing, Qubitz can prepare the pinned
 Windows runtime online. A fresh [Shared MTP build](https://github.com/danielhanchen/llama.cpp/commit/6fcaa16f4b360649933a54d1f91ad40ed35c0e11) requires Git, CUDA 12.9,
 Visual Studio 2022 C++ and CMake tools, and a Windows-drive workspace under WSL.
 Qubitz does not install those tools or download the head. Offline use requires
@@ -43,6 +43,7 @@ the complete cache. Switch only after the current task and owned backend stop.
 
 `Shared Q4` uses `mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf` and `Shared Q8`
 uses `mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf`.
+
 
 ## Qubitz Behavior
 

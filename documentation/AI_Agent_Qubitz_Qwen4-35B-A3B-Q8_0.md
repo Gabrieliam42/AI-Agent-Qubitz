@@ -9,7 +9,7 @@ uses the shared `runtime/` package from the project root.
 - Configured context: `1048576` tokens.
 - Managed backend: [stock llama.cpp b12992](https://github.com/ggml-org/llama.cpp/releases/tag/b12992).
 
-This sharded Q8_0 launcher's MTP toggle is off by default. Selecting On uses the embedded head on a fresh owned backend; no separate draft download is needed. The full context may require CPU offload. Compare with [BF16](AI_Agent_Qubitz_Qwen4-35B-A3B-BF16.md) only after measuring actual fit.
+MTP is on by default for the standard Qubitz-owned launch. It uses the embedded head; no separate draft download is needed. The full context may require CPU offload. Compare with [BF16](AI_Agent_Qubitz_Qwen4-35B-A3B-BF16.md) only after measuring actual fit.
 
 The tier is a picker label, not a memory guarantee. Qubitz uses compatible
 visible GPUs and can offload overflow to system RAM. Context fit and

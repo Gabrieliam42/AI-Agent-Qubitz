@@ -1,4 +1,4 @@
-"""Bounded scalar-function checks, not a Python executor or a general test runner."""
+"""Bounded numeric-function checks, not a Python executor or a general test runner."""
 from __future__ import annotations
 
 import ast
@@ -24,6 +24,20 @@ ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.m
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 EXCEPTIONS = {"ValueError", "ZeroDivisionError", "TypeError", "OverflowError"}
+MAX_NUMERIC_ITEMS = 32
+
+
+def _sum_parameter(call: ast.AST, parameters: set[str]) -> str | None:
+    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "sum"
+            and len(call.args) == 1 and not call.keywords and isinstance(call.args[0], ast.Name)
+            and call.args[0].id in parameters):
+        return call.args[0].id
+    return None
+
+
+def _numeric_list_parameters(node: ast.FunctionDef) -> set[str]:
+    parameters = {arg.arg for arg in [*node.args.posonlyargs, *node.args.args]}
+    return {name for item in ast.walk(node) if (name := _sum_parameter(item, parameters)) is not None}
 
 
 def scalar(value: Any) -> Any:
@@ -57,7 +71,8 @@ def functions(source: str) -> dict[str, ast.FunctionDef]:
         # Inspect only pure definitions; a narrowly recognized example is never executed.
         if _main_example(node):
             continue
-        if not isinstance(node, ast.FunctionDef) or node.name in result or node.name in EXCEPTIONS | {"__name__", "print"}:
+        if (not isinstance(node, ast.FunctionDef) or node.name in result
+                or node.name in EXCEPTIONS | {"__name__", "print", "sum"}):
             raise ValueError("Module-level effects, imports, classes, duplicate definitions and shadowed exceptions are unsupported")
         args = node.args
         if (node.decorator_list or node.returns or args.vararg or args.kwarg or args.kwonlyargs
@@ -67,11 +82,13 @@ def functions(source: str) -> dict[str, ast.FunctionDef]:
             raise ValueError("Too many function arguments")
         for default in args.defaults:
             scalar(ast.literal_eval(default))
-        names = {arg.arg for arg in [*args.posonlyargs, *args.args]}
-        names.update(item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store))
-        if names.intersection(EXCEPTIONS):
-            raise ValueError("Shadowed exceptions are unsupported")
+        parameters = {arg.arg for arg in [*args.posonlyargs, *args.args]}
+        names = parameters | {item.id for item in ast.walk(node)
+                              if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
+        if names.intersection(EXCEPTIONS | {"sum"}):
+            raise ValueError("Shadowed exceptions or intrinsics are unsupported")
         raises = {item.exc for item in ast.walk(node) if isinstance(item, ast.Raise)}
+        aggregates = {item.func for item in ast.walk(node) if _sum_parameter(item, parameters) is not None}
         allowed = (ast.FunctionDef, ast.arguments, ast.arg, ast.Return, ast.If, ast.Assign, ast.Name,
                    ast.Load, ast.Store, ast.Constant, ast.Expr, ast.BinOp, ast.UnaryOp, ast.Compare,
                    ast.BoolOp, ast.IfExp, ast.And, ast.Or, ast.Not, ast.UAdd, ast.USub, ast.Raise,
@@ -79,7 +96,7 @@ def functions(source: str) -> dict[str, ast.FunctionDef]:
         for item in ast.walk(node):
             if not isinstance(item, allowed) or isinstance(item, ast.FunctionDef) and item is not node:
                 raise ValueError("Unsupported function syntax; no Python code was executed")
-            if isinstance(item, ast.Name) and item.id not in names | EXCEPTIONS:
+            if isinstance(item, ast.Name) and item.id not in names | EXCEPTIONS and item not in aggregates:
                 raise ValueError("Global lookups are unsupported")
             if isinstance(item, ast.Assign) and any(not isinstance(t, ast.Name) for t in item.targets):
                 raise ValueError("Only local scalar assignments are supported")
@@ -89,14 +106,14 @@ def functions(source: str) -> dict[str, ast.FunctionDef]:
                 raise TypeError("Only docstring expression statements are supported")
             if isinstance(item, ast.Raise) and (item.cause is not None or not isinstance(item.exc, ast.Call)):
                 raise ValueError("Only explicit bounded exceptions are supported")
-            if isinstance(item, ast.Call) and (
+            if isinstance(item, ast.Call) and item.func not in aggregates and (
                 item not in raises or not isinstance(item.func, ast.Name) or item.func.id not in EXCEPTIONS
                 or item.keywords or len(item.args) > 1 or any(
                     not isinstance(arg, ast.Constant) or not isinstance(arg.value, str) or len(arg.value) > 160
                     for arg in item.args
                 )
             ):
-                raise ValueError("Function calls are unsupported except literal exception construction")
+                raise ValueError("Function calls are unsupported except literal exceptions and bounded sum")
         result[node.name] = node
     return result
 
@@ -133,6 +150,9 @@ def verification_contract(before: str, after: str, prompt: str) -> dict:
     for name, spec in contract.items():
         node = new[name]
         spec["minimum_arguments"] = len(spec["arguments"]) - len(node.args.defaults)
+        lists = _numeric_list_parameters(node)
+        if lists:
+            spec["numeric_list_parameters"] = sorted(lists)
     return contract
 
 
@@ -152,12 +172,21 @@ def evaluate(node: ast.FunctionDef, arguments: list[Any]) -> tuple[Any, str]:
     defaults = [scalar(ast.literal_eval(value)) for value in node.args.defaults]
     if not isinstance(arguments, list) or not len(parameters) - len(defaults) <= len(arguments) <= len(parameters):
         raise ValueError("Probe arguments do not match the function signature")
-    if any(type(value) not in {int, float} for value in arguments):
-        raise ValueError("Probe inputs must be numeric, not booleans or null")
-    values = [scalar(value) for value in arguments]
+    list_parameters = _numeric_list_parameters(node)
+    values = []
+    for parameter, value in zip(parameters, arguments, strict=False):
+        if type(value) is list and parameter in list_parameters:
+            if len(value) > MAX_NUMERIC_ITEMS or any(type(item) not in {int, float} for item in value):
+                raise ValueError("Sum inputs must be short, flat lists of numbers")
+            values.append([scalar(item) for item in value])
+        elif type(value) in {int, float}:
+            values.append(scalar(value))
+        else:
+            raise ValueError("Probe inputs must be numbers or bounded sum inputs")
     missing = len(parameters) - len(values)
     values += defaults[-missing:] if missing else []
     scope = dict(zip(parameters, values, strict=True))
+    parameter_names = set(parameters)
     steps = 0
 
     def expression(item):
@@ -170,7 +199,7 @@ def evaluate(node: ast.FunctionDef, arguments: list[Any]) -> tuple[Any, str]:
         if isinstance(item, ast.Name) and item.id in scope:
             return scope[item.id]
         if isinstance(item, ast.BinOp):
-            return scalar(ARITHMETIC[type(item.op)](expression(item.left), expression(item.right)))
+            return scalar(ARITHMETIC[type(item.op)](scalar(expression(item.left)), scalar(expression(item.right))))
         if isinstance(item, ast.UnaryOp):
             return scalar({ast.Not: operator.not_, ast.UAdd: operator.pos, ast.USub: operator.neg}[type(item.op)](
                 expression(item.operand)))
@@ -191,12 +220,17 @@ def evaluate(node: ast.FunctionDef, arguments: list[Any]) -> tuple[Any, str]:
                     return False
                 left = right
             return True
+        if _sum_parameter(item, parameter_names) is not None:
+            values = expression(item.args[0])
+            if type(values) is not list:
+                raise TypeError("Sum requires a bounded numeric list")
+            return scalar(sum(values))
         raise ValueError("Unsupported scalar expression")
 
     def statements(body):
         for item in body:
             if isinstance(item, ast.Return):
-                raise FunctionReturn(expression(item.value) if item.value else None)
+                raise FunctionReturn(scalar(expression(item.value)) if item.value else None)
             if isinstance(item, ast.Raise):
                 raise FunctionRaise(item.exc.func.id)
             if isinstance(item, ast.Assign):
@@ -244,11 +278,11 @@ def check_numeric_cases(
                 or exception not in EXCEPTIONS | {""} or exception and case["expected"] is not None):
             raise ValueError("Foreign function or unsupported exception")
         scalar(case["expected"])
+        actual, error = evaluate(nodes[name], case["args"])
         fingerprint = json.dumps([name, case["args"]], sort_keys=True, allow_nan=False)
         if fingerprint in seen:
             raise ValueError("Duplicate probe input is not additional coverage")
         seen.add(fingerprint)
-        actual, error = evaluate(nodes[name], case["args"])
         mismatch = bool(error != exception or not error and (
             actual != case["expected"] or type(actual) is bool and type(case["expected"]) is not bool
             or type(case["expected"]) is bool and type(actual) is not bool
@@ -289,9 +323,13 @@ def proposal_schema(contracts: dict) -> dict:
                     "kind": {"type": "string", "enum": ["exception"]},
                     "name": {"type": "string", "enum": spec["raises"]}, "basis": basis},
                     "required": ["kind", "name", "basis"], "additionalProperties": False})
+            inputs = {"type": "number"}
+            if spec.get("numeric_list_parameters"):
+                inputs = {"anyOf": [inputs, {"type": "array", "items": {"type": "number"},
+                                             "maxItems": MAX_NUMERIC_ITEMS}]}
             branches.append({"type": "object", "properties": {
                 "path": {"type": "string", "enum": [path]}, "function": {"type": "string", "enum": [name]},
-                "args": {"type": "array", "items": {"type": "number"},
+                "args": {"type": "array", "items": inputs,
                          "minItems": spec["minimum_arguments"], "maxItems": len(spec["arguments"])},
                 "expectation": {"anyOf": expectations}},
                 "required": ["path", "function", "args", "expectation"], "additionalProperties": False})
@@ -423,7 +461,8 @@ async def verify_numeric_edit(runner, prompt: str, callback, *, explicit_tests: 
         schema = proposal_schema(contracts)
         messages = [
             {"role": "system", "content":
-             "Derive scalar input/output checks solely from the original user's task, not implementation behavior. "
+             "Derive numeric input and scalar output checks solely from the original user's task, not implementation behavior. "
+             f"Only parameters listed under numeric_list_parameters may take a flat numeric list, up to {MAX_NUMERIC_ITEMS} items. "
              "Check each required changed function with at least two distinct inputs, including a normal value "
              "and every listed exception condition. Optional preserved functions may also be checked. "
              "Every expectation must explicitly identify a value, exception, or abstention. A null value is "

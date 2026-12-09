@@ -70,6 +70,10 @@ for compatible Qubitz-owned backends. It can speed up repeated text and can
 stay on with MTP when the backend supports the combination. See
 [decoding and session controls](documentation/README.md#decoding-and-session-controls).
 
+GLM-5.3-Flash starts with its embedded MTP head enabled on the default local
+launch; it needs no separate draft download. On DeepSeek V4 Flash 0731 IQ4,
+the MTP toggle instead selects the optional Q8_0 DSpark draft.
+
 ## Models and Files
 
 Use the [variant catalog](documentation/qubitz_variants_list.md) to choose a

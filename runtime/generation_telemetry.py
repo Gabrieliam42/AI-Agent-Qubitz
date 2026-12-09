@@ -158,7 +158,8 @@ def backend_supports_prompt_progress(settings: Any, build: str) -> bool:
     # These source-verified builds implement return_progress, but /props only
     # serializes sampling metrics and omits that flag.
     supported_commits = ("6fcaa16f4b360649933a54d1f91ad40ed35c0e11",
-                         "b1b770d90d94cad9e9ea5b993bdbc383a522fb28")
+                         "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
+                         "1579b02545274244eb159d204218d8dfab37baf0")
     parts = re.split(r"[\s()-]+", build.lower())
     return any(re.fullmatch(r"[a-f0-9]{8,40}", part) and any(commit.startswith(part) for commit in supported_commits)
                for part in parts)

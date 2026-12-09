@@ -1,9 +1,40 @@
 """Request-local reasoning controls verified from template structure, not model names."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 REQUIRED_EFFORT_CONTRACT = "template_required_effort_low_high_max"
+
+
+def short_creation_planning(broker, route: str, prompt: str) -> bool:
+    from .workflow import fresh_named_creation, section_first_artifact
+
+    if route != "named_file_operation" or broker is None:
+        return False
+    targets = tuple(broker.creation_targets)
+    return bool(
+        len(targets) == 1
+        and len(prompt) <= 600
+        and not re.search(
+            r"\b(?:pyinstaller|package|deployment|architecture|think deeply|reason thoroughly)\b",
+            prompt, re.IGNORECASE,
+        )
+        and not section_first_artifact(prompt, Path(targets[0]).suffix.casefold())
+        and fresh_named_creation(broker)
+    )
+
+
+def apply_short_creation_effort(payload: dict, capabilities: dict) -> str:
+    """Choose a verified low effort without overriding an explicit request control."""
+    options = payload.get("chat_template_kwargs", {})
+    if not isinstance(options, dict) or "reasoning_effort" in payload or "reasoning_effort" in options:
+        return "existing"
+    if capabilities.get("reasoning_control") == REQUIRED_EFFORT_CONTRACT:
+        payload["reasoning_effort"] = "low"
+        return "low"
+    return "budget_requested" if "thinking_budget_tokens" in payload else "unverified"
 
 
 def template_reasoning_capabilities(template: Any) -> dict[str, Any]:

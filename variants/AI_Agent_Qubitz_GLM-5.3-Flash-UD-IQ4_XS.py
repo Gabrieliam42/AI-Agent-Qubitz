@@ -1068,7 +1068,7 @@ _QUBITZ_VARIANT_SPEC = {'schema_version': 2,
                     '"6aa67440d19271eb9481a86981f3055b1108922503baf12396b7b44514740136"\n'
                     '}\n'
                     'GLM53_FLASH_SELECTED_RUNTIME_DIRECTORY = None\n'
-                    'GLM53_FLASH_DEFAULT_RUNTIME_BACKEND = "ik"\n'
+                    'GLM53_FLASH_DEFAULT_RUNTIME_BACKEND = "official"\n'
                     'GLM53_FLASH_SELECTED_RUNTIME_BACKEND = None\n'
                     'GLM53_FLASH_GPU_INDICES = ()  # Automatic backend-visible selection.\n'
                     'GLM53_FLASH_GPU_SAFETY_MARGIN_MIB = 1536\n'

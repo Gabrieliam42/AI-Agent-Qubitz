@@ -596,7 +596,8 @@ class BGECodeEmbedder:
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:base:129c4be0ad9d9609> module/FunctionDef:parse_args:0/Expr:Expr:6
     parser.add_argument("--num-ctx", type=int, default=DEFAULT_NUM_CTX, help="Context window to request for each chat call.")
-    parser.add_argument("--dynamic-context", action="store_true", help="Size and grow the owned model context within the variant limit.")
+    parser.add_argument("--dynamic-context", action=argparse.BooleanOptionalAction, default=True,
+                        help="Size and grow the owned model context within the variant limit (default: on).")
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:base:14676843b5207fd5> module/Assign:Name(id='DEFAULT_CHAT_MIN_P', ctx=Store()):0
 DEFAULT_CHAT_MIN_P = 0.01
@@ -636,7 +637,7 @@ class AgentConfig:
     max_steps: int = MAX_TOOL_STEPS
     num_ctx: int = DEFAULT_NUM_CTX
     num_predict: int = DEFAULT_NUM_PREDICT
-    dynamic_context: bool = False
+    dynamic_context: bool = True
     temperature: float = DEFAULT_CHAT_TEMPERATURE
     top_p: float = DEFAULT_CHAT_TOP_P
     min_p: float = DEFAULT_CHAT_MIN_P
@@ -2571,19 +2572,20 @@ class AgentRunner:
                     self._tool_count_cache = len(tools)
                 self._emit(callback, "status", f"Loaded {self._tool_count_cache} MCP tool(s) for the model.")
                 tool_definitions = list(self._tool_definitions_cache or [])
+                from runtime.session_controls import focused_repair_payload, prompt_history
+
+                focused_repair = focused_repair_payload(self)
                 messages: list[dict[str, Any]] = [
                     {
                         "role": "system",
                         "content": self._system_prompt(
                             memory_context,
                             active_skill_context,
-                            self.history_summary,
+                            "" if focused_repair else self.history_summary,
                         ),
                     }
                 ]
-                from runtime.session_controls import prompt_history
-
-                messages.extend(prompt_history(self, self.history[-(HISTORY_TURNS * 2) :]))
+                messages.extend(prompt_history(self, self.history[-(HISTORY_TURNS * 2) :], focused_repair=focused_repair))
                 messages.append(
                     {
                         "role": "user",
@@ -2632,7 +2634,7 @@ class AgentRunner:
                         "status",
                         (
                             f"Model step {step}/{step_limit_label}: waiting for the next answer or tool call. "
-                            f"Estimated active context ~{active_context_tokens} tokens, "
+                            f"Prepared context estimate ~{active_context_tokens} tokens before request shaping, "
                             f"num_ctx={self.config.num_ctx}, num_predict={self.config.num_predict}."
                         ),
                     )
@@ -3279,7 +3281,7 @@ class LlamaCppServerProcess:
     def ensure_started(self) -> None:
         if self.process is not None and self.process.poll() is None:
             return
-        from runtime.startup_progress import report
+        from runtime.startup_progress import report, report_waiting
 
         report("Starting the local llama.cpp backend")
         creationflags = 0
@@ -3332,6 +3334,7 @@ class LlamaCppServerProcess:
                 from runtime.server_lifetime import observe_proxy
 
                 observe_proxy(self)
+                report_waiting("Backend started; waiting for model loading and readiness")
                 return
         elif in_wsl() and popen_command and (
             popen_command[0].lower().endswith(".exe") or Path(popen_command[0]).suffix.lower() == ".exe"
@@ -3351,6 +3354,7 @@ class LlamaCppServerProcess:
         from runtime.server_lifetime import observe_native, observe_proxy
 
         (observe_proxy if proxy_process else observe_native)(self)
+        report_waiting("Backend started; waiting for model loading and readiness")
 
     def read_log_tail(self, max_chars: int = 4000) -> str:
         if not self.log_path.exists():
@@ -4079,12 +4083,21 @@ class LlamaCppClient:
         self.server_process = server_process
 
     @classmethod
-    def detect(cls, config: AgentConfig) -> "LlamaCppClient":
+    def detect(cls, config: AgentConfig, *, launch_scope=None) -> "LlamaCppClient":
+        from contextlib import nullcontext
+
         from runtime.startup_progress import report
 
         report("Checking for a reachable llama.cpp backend")
         base_url = normalize_base_url(config.server_url or os.environ.get(LLAMACPP_SERVER_URL_ENV_NAME))
         transports = cls._reachable_transports(base_url)
+        with launch_scope(transports) if launch_scope is not None else nullcontext():
+            return cls._connect_detected(config, base_url, transports)
+
+    @classmethod
+    def _connect_detected(cls, config, base_url, transports) -> "LlamaCppClient":
+        from runtime.startup_progress import report
+
         server_process: LlamaCppServerProcess | None = None
         if not transports:
             server_process = LlamaCppServerProcess(config)

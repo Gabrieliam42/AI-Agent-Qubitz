@@ -15,12 +15,71 @@ _RERUN = re.compile(
     r"(?:^|\bthen\s+)(?:please\s+)?(?:re-?run|run|execute)\s+the\s+same\s+"
     r"`?(?P<path>[\w./\\-]+\.py)`?\s+command(?=\s*[.!?;]|\s*$)", re.IGNORECASE,
 )
+_RERUN_ONLY = re.compile(r"\s*(?:please\s+)?(?:run\s+it\s+again|rerun\s+(?:it|the\s+same\s+command))\s*[.!]?\s*", re.IGNORECASE)
+_ARTIFACT_NOUN = r"(?:file|script|document|page|notebook|report|artifact)"
+_PRIOR_ARTIFACT = (
+    rf"(?:the\s+{_ARTIFACT_NOUN}\s+(?:(?:that|which)\s+)?(?:you(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+"
+    rf"(?:(?:just|previously|earlier|recently)\s+)?(?:created|generated|made|wrote|written|saved|edited|updated)"
+    rf"|(?:this|that|the\s+(?:last|previous))\s+{_ARTIFACT_NOUN})"
+)
+_EDIT_REFERENCE = re.compile(
+    r"^(?:(?:and|also|now|please),? +)*(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?P<verb>make|edit|modify|change|set|update|patch|fix|repair|adjust|revise|extend|refactor|add|remove|replace)\s+"
+    rf"(?:(?:it|its|{_PRIOR_ARTIFACT})\b|[^;!?\r\n]{{1,100}}\s+(?:in|of|to|on|from)\s+(?:it|{_PRIOR_ARTIFACT})\b)",
+    re.IGNORECASE,
+)
+_ARTIFACT_MENTION = re.compile(rf"\b{_PRIOR_ARTIFACT}\b", re.IGNORECASE)
 _JSON_EDIT = re.compile(
     rf"\s*(?:in\s+qfile,\s*)?(?:please\s+)?(?:change|set|update)\s+(?:that\s+|the\s+)?(?P<field>{_FIELD})"
     rf"\s+to\s+(?P<value>true|false|null|-?\d+(?:\.\d+)?|\"[^\"\r\n]*\")"
     rf"(?:,?\s+(?:preserving\s+(?:the\s+)?|(?:and\s+)?(?:keep|leave)\s+(?:the\s+)?)(?P<preserve>{_FIELD})"
     r"(?:\s+unchanged)?)?[.!]?\s*", re.IGNORECASE,
 )
+
+
+def mentions_prior_artifact(prompt: str) -> bool:
+    return bool(_ARTIFACT_MENTION.search(prompt.replace(chr(0x2019), "'")))
+
+
+def artifact_edit_reference(prompt: str, semantic) -> bool:
+    """Recognize a requested edit, not an instruction to act on any nearby pronoun."""
+    text = prompt.strip().replace(chr(0x2019), "'")
+    if not text or len(text) > 12000 or semantic.prohibited_actions.intersection({"edit", "tool_use"}):
+        return False
+    directive = " ".join(text.partition("\n")[0].split())
+    match = _EDIT_REFERENCE.match(directive)
+    if match is None or semantic.requested_actions - {"read", "edit", "verify"}:
+        return False
+    if semantic.speech_act == "request" and semantic.requests("edit"):
+        return True
+    # A resultative "make it/its ..." is not necessarily recognized by the
+    # general verb parser. Do not count a bare or hypothetical use of "make".
+    directed = bool(re.search(r"\b(?:can|could|would|will) you make\b", match[0], re.IGNORECASE))
+    tail = directive[match.end():].strip().rstrip(".!?")
+    return bool(
+        match["verb"].casefold() == "make" and tail and not semantic.requested_actions
+        and semantic.speech_act in {"request", "statement"}
+        and (directed or "?" not in directive)
+        and not re.search(r";|\b(?:what if|how to|do not|don't|never)\b", directive, re.IGNORECASE)
+        and not re.match(r"(?:run|execute|start|stop|delete|move|copy|install)\b", tail, re.IGNORECASE)
+    )
+
+
+def prior_artifact_target(workspace: Path, previous: dict) -> Path | None:
+    """A missing or replaced target never disambiguates a multi-file record."""
+    root = workspace.resolve()
+    if previous.get("workspace") != str(root):
+        return None
+    paths = previous.get("artifact_paths", ())
+    if len(paths) != 1:
+        return None
+    target = Path(paths[0])
+    try:
+        if target.is_absolute() and target.is_relative_to(root) and target.resolve(strict=True) == target and target.is_file():
+            return target
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
 
 
 def bound_file_bytes(workspace: Path, path: Path) -> bytes:
@@ -112,6 +171,21 @@ def compare_json_edit(prompt, previous, current):
 def same_python_request(prompt):
     matches = tuple(_RERUN.finditer(prompt))
     return matches[0]["path"] if len(matches) == 1 else ""
+
+
+def standalone_python_rerun(workspace: Path, prompt: str, binding: dict | None) -> str:
+    """Recognize a bare command reference, never a request with new arguments or other actions."""
+    if not isinstance(binding, dict):
+        return ""
+    explicit = _RERUN.fullmatch(prompt.strip().removesuffix(".").removesuffix("!").strip())
+    if explicit:
+        return explicit["path"]
+    if not _RERUN_ONLY.fullmatch(prompt):
+        return ""
+    try:
+        return Path(binding["target"]).relative_to(workspace.resolve()).as_posix()
+    except (KeyError, TypeError, ValueError):
+        return ""
 
 
 def split_deferred_python_rerun(prompt: str) -> tuple[str, str] | None:
