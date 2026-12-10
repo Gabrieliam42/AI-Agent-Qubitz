@@ -300,12 +300,15 @@ def focused_bound_text_edit(broker, semantic, referenced_paths=(), *, deferred_r
     return targets
 
 
-def section_first_artifact(prompt: str, suffix: str) -> bool:
+def section_first_artifact(prompt: str, suffix: str, output_limit: int = 4096) -> bool:
     """Prefer bounded drafting when an explicit artifact has a substantial specification."""
+    if suffix not in CODE_SUFFIXES | {".md", ".markdown", ".txt", ".json", ".html", ".htm"}:
+        return False
     paragraphs = re.findall(r"(?m)^\s*(?:[-*]\s+|\d+[.)]\s+)\S", prompt)
     if len(prompt) >= 1600 or (len(prompt) >= 600 and len(paragraphs) >= 5):
-        return suffix in CODE_SUFFIXES | {".md", ".markdown", ".txt", ".json", ".html", ".htm"}
-    return False
+        return True
+    clauses = len(re.findall(r"[,;.!?]\s+", prompt))
+    return len(prompt) >= 650 and clauses >= 6 and 1024 + len(prompt) * 4 > output_limit
 
 
 def workflow_snapshot(broker, prompt: str) -> dict:

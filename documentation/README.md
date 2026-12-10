@@ -191,6 +191,17 @@ confirms only that pending file. Qubitz rechecks the file before continuing and
 uses a snapshot-based patch instead of searching the repository. If the file or
 workspace changed, ask for the replacement again.
 
+For an edit such as `change the file you just created`, Qubitz can resolve one
+verified prior artifact or one file it verified in the immediately preceding
+inspection in the same workspace session. It checks the current file before
+editing, and asks for a path if the reference is missing or ambiguous. Name the
+file explicitly when more than one file could match.
+
+Large files may be drafted in parts. The staged draft is not the destination
+file, and the destination is not written until the complete draft passes its
+applicable checks. A follow-up about a previously verified source can use the
+existing evidence; ask for a fresh check if you need current information.
+
 Saving a file and testing its behavior are different. Read both the completion
 and behavior status before relying on generated code. A draft, reasoning text,
 or an unavailable diagnostic does not count as a passed test. For supported

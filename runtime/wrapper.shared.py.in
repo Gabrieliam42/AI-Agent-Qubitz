@@ -335,6 +335,9 @@ class _CommandResult(dict[str, Any]):
             return False, {"status": "scope_denied", "tool": normalized,
                            "reason": "The current user request prohibits tool calls; use retained verified evidence only.",
                            "files_unchanged": True}
+        if getattr(self, "_qubitz_format_only", False):
+            return False, {"status": "scope_denied", "tool": normalized,
+                           "reason": "Answer formatting uses retained evidence only; no tool may execute."}
         if "execute" in semantic.prohibited_actions and normalized in self._EXECUTION_TOOLS | {"inspect_python_environment"}:
             return False, {"status": "scope_denied", "tool": normalized,
                            "reason": "The current user request explicitly prohibits execution.",
@@ -1893,10 +1896,18 @@ THINKING_EFFORT_DISPLAY_OPTIONS = THINKING_EFFORT_OPTIONS
                         getattr(broker, "_default_behavior_rejections", {}), turn_id=broker.turn_id,
                         workspace_generation=broker.workspace_generation, snapshots=current_snapshots,
                     )
+                    contract_feedback = [
+                        {"target": base.relative_path(Path(target), self.workspace), "issues": row["issues"]}
+                        for target, row in getattr(broker, "_qubitz_patch_contract_rejections", {}).items()
+                        if target in writable_paths and row["sha256"] == proposal_hashes.get(target)
+                        and row["turn_id"] == broker.turn_id
+                        and row["generation"] == broker.workspace_generation
+                    ]
+                    feedback = [*behavioral_feedback, *contract_feedback]
                     rejection_context = (
                         "\nPrevious candidate rejection evidence (not acceptance of a new candidate):\n"
-                        + _fence_untrusted_workspace_content(json.dumps(behavioral_feedback, ensure_ascii=True))
-                        if behavioral_feedback else ""
+                        + _fence_untrusted_workspace_content(json.dumps(feedback, ensure_ascii=True))
+                        if feedback else ""
                     )
                     try:
                         operation = asyncio.to_thread(
@@ -2035,6 +2046,13 @@ THINKING_EFFORT_DISPLAY_OPTIONS = THINKING_EFFORT_OPTIONS
                     broker._test_correction_active = correcting_tests
                     try:
                         for patch in patches:
+                            target = str((self.workspace / patch["path"]).resolve())
+                            if exact_edit and (digest := proposal_hashes.get(target)) and (
+                                broker.transaction_snapshot_hashes.get(target) == digest
+                            ):
+                                if len(patches) == 1:
+                                    patch["expected_sha256"] = digest
+                                continue
                             snapshot = await host.call_tool("read_file_snapshot", {
                                 "path": patch["path"], "start_line": 1, "end_line": 4000,
                             })
@@ -3033,6 +3051,12 @@ NETWORK_MODE_ONLINE = "online"
                                 mismatch = {"status": "invalid_patch_content", "path": patch["path"],
                                             "current_sha256": digest, "issues": contract_issues,
                                             "reason": "Candidate violates explicit saved-text constraints; no patch was dispatched."}
+                                rejected_contracts = getattr(broker, "_qubitz_patch_contract_rejections", {})
+                                rejected_contracts[str(target)] = {
+                                    "sha256": digest, "turn_id": broker.turn_id, "generation": broker.workspace_generation,
+                                    "issues": [issue[:500] for issue in contract_issues[:4]],
+                                }
+                                broker._qubitz_patch_contract_rejections = dict(list(rejected_contracts.items())[-6:])
                                 diagnostics = recovery_counterexamples(
                                     getattr(broker, "_default_behavior_receipts", {}), turn_id=broker.turn_id,
                                     workspace_generation=broker.workspace_generation, snapshots={str(target): digest},
@@ -7149,7 +7173,7 @@ def _patch_streaming_chat(base: Any) -> None:
         if broker.callback is not None:
             broker.callback(
                 "status",
-                "Reasoning through the new-file task before constrained content generation."
+                "Selecting a bounded drafting strategy for the new file."
                 if scoped_request is not None else
                 "Generating schema-constrained new-file content; normal write permissions and verification still apply.",
             )
@@ -7378,7 +7402,17 @@ def _patch_streaming_chat(base: Any) -> None:
             stream_state.forced_tool_choice = None
             from runtime.workflow import section_first_artifact
 
-            if tool_name == "write_file" and section_first_artifact(broker.current_prompt or "", suffix.casefold()):
+            from runtime.request_budget import request_timeout
+
+            allowance = getattr(_request_owner(), "_qubitz_request_budget", None)
+            output_limit = request["num_predict"]
+            if callable(allowance):
+                # This is a strategy threshold, not a throughput estimate or a deadline extension.
+                if request_timeout(snapshot=allowance) < 300:
+                    output_limit = min(output_limit, 2048)
+            if tool_name == "write_file" and section_first_artifact(
+                broker.current_prompt or "", suffix.casefold(), output_limit,
+            ):
                 if broker.callback is not None:
                     broker.callback("status", "Generating the new artifact in bounded sections before a single write.")
                 return chunked_creation()
@@ -7386,10 +7420,7 @@ def _patch_streaming_chat(base: Any) -> None:
                 planning_request = dict(kwargs)
                 planning_request["tools"] = []
                 reasoning_budget = int(getattr(stream_state, "reasoning_budget", 0) or 0)
-                planning_request["num_predict"] = min(
-                    ceiling if ceiling > 0 else 2048,
-                    2048,
-                )
+                planning_request["num_predict"] = min(ceiling if ceiling > 0 else 2048, 2048)
                 planning_request["messages"] = _append_adapter_instruction(
                     kwargs["messages"],
                     "Before generating the requested new file, reason through its required behavior, "
@@ -21200,12 +21231,19 @@ def _embedded_encrypted_only_harness_source(source: str) -> str:
 def _verified_source_receipt_answer(broker: Any, prompt: str, relation: TurnRelation) -> str | None:
     """Return one captured JSON scalar only when the user asks for that past source."""
     semantic = _analyze_semantic_intent(prompt)
-    if (not relation.depends_on_prior or semantic.requested_actions - {"read", "respond"}
+    named_sources = {_canonical_http_url(url) for url in _named_source_urls(prompt)} - {""}
+    if (semantic.requested_actions - {"read", "respond"}
             or not re.search(r"\bsource\b[^.!?\n]{0,80}\b(?:fetched|captured|retrieved)\b", prompt, re.IGNORECASE)
+            or not relation.depends_on_prior and not re.search(
+                r"^\s*(?:what|which)\s+[\w-]+\s+did\s+the\s+source\s+you\s+(?:fetched|captured|retrieved)\b",
+                prompt, re.IGNORECASE,
+            )
             or re.search(r"\b(?:latest|current|today|live|again)\b", re.sub(
                 r"\bdo\s+not\s+fetch\s+again\b", "", prompt, flags=re.IGNORECASE), re.IGNORECASE)):
         return None
     receipts = list(broker.previous_source_receipts.values())
+    if named_sources:
+        receipts = [row for row in receipts if named_sources <= {row.get("requested_url"), row.get("final_url")}]
     if len(receipts) != 1:
         return None
     item = receipts[0]
@@ -21445,8 +21483,9 @@ def _saved_text_contract_issues(broker: Any, prompt: str, evidence: Sequence[dic
             ).resolve()))
     if not literal_targets:
         literal_targets = targets
+    bound_json_edit = getattr(broker, "_qubitz_bound_field_path", "") or getattr(broker, "alias_qfile_path", "") or ""
     if not (section_request or fields_request or preserve_region or contracts or source_fields or source_field_issues
-            or literal_request or paragraph_revision):
+            or literal_request or paragraph_revision or Path(bound_json_edit).suffix.casefold() == ".json"):
         return issues
     for target in sorted(targets):
         path = Path(target)
@@ -21489,7 +21528,13 @@ def _saved_text_contract_issues(broker: Any, prompt: str, evidence: Sequence[dic
                 bounds = re.search(r"\bone\s+paragraph\s+of\s+(\d+)\s+to\s+(\d+)\s+words", prompt, re.IGNORECASE)
                 if bounds and (not int(bounds[1]) <= len(fragment.split()) <= int(bounds[2])
                                or re.search(r"\r?\n\s*\r?\n|(?m:^\s*(?:[-*+] |\d+\. |```))", fragment)):
-                    issues.append(f"{path.name}: revised paragraph violates explicit word/paragraph bounds")
+                    paragraph_count = len(re.split(r"\r?\n\s*\r?\n", fragment))
+                    issues.append(
+                        f"{path.name}: revised paragraph violates explicit word/paragraph bounds in {heading_name!r}; "
+                        f"observed {len(fragment.split())} words in {paragraph_count} paragraph block(s), "
+                        f"required {bounds[1]} to {bounds[2]} words in one prose paragraph without list or code blocks. "
+                        "Revise only this region against the current snapshot."
+                    )
                 original_data = broker.transaction_originals.get(target, {}).get("data")
                 if original_data is None and candidates is not None and path.is_file():
                     original_data = path.read_bytes()
@@ -23239,7 +23284,8 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             from runtime.overwrite_confirmation import PendingOverwrite, looks_like_overwrite_reply, overwrite_reply
             from runtime import browser_handoff, project_workflows
             from runtime.bound_followups import (
-                artifact_edit_reference, prior_artifact_target, prior_field_path, read_binding, standalone_python_rerun,
+                artifact_edit_reference, inspected_artifacts, prior_artifact_target, prior_field_path,
+                prior_inspected_target, read_binding, standalone_python_rerun,
             )
             from runtime.retrieval import PendingProjectGoal, RetrievalLimit, project_overview, requests_project_workflow
 
@@ -23329,11 +23375,22 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             self._active_qfile_path = qfile_path
             self._active_qfiles_paths = tuple(recent_paths) if "qfiles" in aliases else ()
             previous_task = {} if confirmed_overwrite is not None else getattr(self, "_last_actionable_task", {})
+            previous_inspection = getattr(self, "_qubitz_previous_inspection", {})
+            self._qubitz_previous_inspection = {}
+            self._qubitz_direct_read_receipts = {}
             artifact_target = None
+            inspected_target = False
             if (confirmed_overwrite is None and not aliases and not field_path
                     and not _explicit_file_reference_tokens(base, observed_prompt)
                     and artifact_edit_reference(observed_prompt, _analyze_semantic_intent(observed_prompt))):
-                artifact_target = prior_artifact_target(self.workspace, previous_task)
+                if previous_inspection.get("artifact_paths"):
+                    artifact_target = prior_inspected_target(
+                        self.workspace, self._tool_permission_broker.workspace_generation,
+                        self._alias_request_index, previous_inspection,
+                    )
+                    inspected_target = artifact_target is not None
+                else:
+                    artifact_target = prior_artifact_target(self.workspace, previous_task)
                 if artifact_target is None or artifact_target.suffix.casefold() not in base.TEXT_SUFFIXES:
                     return early_answer("Which workspace file should I edit? Name its path; no files were changed.")
                 relative = artifact_target.relative_to(self.workspace.resolve()).as_posix()
@@ -23630,7 +23687,9 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             self._tool_permission_broker._qubitz_implicit_artifact = artifact_target
             self._tool_permission_broker._qubitz_implicit_patch_started = False
             self._qubitz_rerun_base_generation = self._tool_permission_broker.workspace_generation
-            self._tool_permission_broker._qubitz_bound_field_path = field_path
+            self._tool_permission_broker._qubitz_bound_field_path = (
+                str(artifact_target) if inspected_target else field_path
+            )
             self._tool_permission_broker._qubitz_original_artifact_prompt = observed_prompt
             self._tool_permission_broker._qubitz_verified_scalar_source = None
             self._tool_permission_broker.prior_behavior_sources = (
@@ -24079,6 +24138,9 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                 })
                 self.__dict__["_decide_route"] = lambda _prompt: pinned_decision
                 self._route_decision = pinned_decision
+                format_broker = self._tool_permission_broker
+                saved_format_only = getattr(format_broker, "_qubitz_format_only", False)
+                format_broker._qubitz_format_only = True
                 base.set_qubitz_forced_tool_choice(None)
                 try:
                     return await run_model_pass(
@@ -24087,6 +24149,7 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                         constrained_output=True,
                     )
                 finally:
+                    format_broker._qubitz_format_only = saved_format_only
                     self._route_decision = saved_route_decision
                     if saved_decide_route is sentinel:
                         self.__dict__.pop("_decide_route", None)
@@ -24436,6 +24499,11 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                         broker._qubitz_verified_scalar_source or getattr(self, "_qubitz_direct_read_receipts", None),
                         broker.turn_id,
                     )
+                    if not broker.task_intent.semantic.requested_actions - {"read", "respond"}:
+                        self._qubitz_previous_inspection = inspected_artifacts(
+                            self.workspace, broker.workspace_generation, self._alias_request_index, broker.turn_id,
+                            self._qubitz_direct_read_receipts, broker._current_turn_evidence(),
+                        )
                     command_receipts = [row for row in broker._current_turn_evidence() if row.get("execution_verified")]
                     if len(command_receipts) == 1:
                         self._qubitz_previous_python_command = command_receipts[0].get("python_rerun_binding")
@@ -25025,9 +25093,12 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                 if (selected_route == "retrieval_plus_model" and self._bound_follow_up_repair
                         and not _requests_test_execution(observed_prompt)
                         and not _requested_test_entrypoints(observed_prompt)
-                        and previous_task.get("workspace") == str(self.workspace.resolve())):
+                         and (inspected_target or previous_task.get("workspace") == str(self.workspace.resolve()))):
                     focus = bind_focused_repair(
-                        broker, observed_prompt, str(previous_task.get("prompt") or ""),
+                        broker, observed_prompt, (
+                            "The preceding turn inspected this file without changing it. The current request controls the edit."
+                            if inspected_target else str(previous_task.get("prompt") or "")
+                        ),
                         decode=_decode_text_preserving_encoding,
                         exact_targets=self._focused_edit_for_prompt(observed_prompt)[0],
                     )
@@ -26037,6 +26108,7 @@ THINKING_EFFORT_STEP_CAPS: dict[str, int] = {
             self.required_postconditions.add("changed_files")
         self._steering_required_postconditions: set[str] = set()
         self._saved_file_contract_issues: list[str] = []
+        self._qubitz_patch_contract_rejections = {}
         self.focused_missing_postconditions.clear()
         self.transaction_recovery_required = False
         self.provenance_urls = {url.casefold() for url in _extract_external_urls(prompt)}
