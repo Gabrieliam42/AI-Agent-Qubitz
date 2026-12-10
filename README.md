@@ -12,6 +12,9 @@ web research, and enabled MCP integrations can use the network.
 See the [user guide](documentation/README.md) for setup, tool use, conversation
 logs, and how to interpret verification and token-speed results.
 
+For follow-up edits, Qubitz can reuse a verified file reference, but checks the
+current file before changing it. See [how to review draft, saved, and verified work](documentation/README.md#review-changes-and-progress).
+
 When you ask Qubitz to use a project's own workflow, it can look for a declared
 command and check its prerequisites before asking you to confirm it. Finding a
 workflow or seeing it exit successfully does not prove that it achieved your goal.

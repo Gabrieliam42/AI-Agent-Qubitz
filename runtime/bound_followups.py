@@ -35,6 +35,15 @@ _JSON_EDIT = re.compile(
     rf"(?:,?\s+(?:preserving\s+(?:the\s+)?|(?:and\s+)?(?:keep|leave)\s+(?:the\s+)?)(?P<preserve>{_FIELD})"
     r"(?:\s+unchanged)?)?[.!]?\s*", re.IGNORECASE,
 )
+_JSON_FILE_FOLLOWUP = re.compile(
+    rf"\s*(?:please\s+)?(?:change|set|update)\s+(?:the\s+)?(?P<field>{_FIELD})"
+    r"\s+in\s+(?:that|this|the same|the previous)\s+file"
+    rf"\s+to\s+(?P<value>true|false|null|-?\d+(?:\.\d+)?|\"[^\"\r\n]*\")"
+    rf"[.;]\s*(?:preserve|keep|leave)\s+(?:its\s+|the\s+)?(?:current\s+)?(?P<preserve>{_FIELD})"
+    r"(?:\s+unchanged)?(?:;\s*(?:another|an external)\s+(?:editor|process|user)\s+may\s+have\s+"
+    r"(?:changed|edited|updated)\s+(?:it|the file)\s+since\s+(?:your\s+)?(?:previous|last)\s+read)?[.!]?\s*",
+    re.IGNORECASE,
+)
 
 
 def mentions_prior_artifact(prompt: str) -> bool:
@@ -80,6 +89,27 @@ def prior_artifact_target(workspace: Path, previous: dict) -> Path | None:
     except (OSError, RuntimeError, ValueError):
         pass
     return None
+
+
+def inspected_artifacts(workspace: Path, generation: int, request_index: int, turn_id: str,
+                        receipts: dict, evidence: list[dict]) -> dict:
+    """Retain verified file identities, not their contents or permission to edit."""
+    root = workspace.resolve()
+    paths = {path for path, receipt in receipts.items()
+             if receipt.get("turn_id") == turn_id and receipt.get("workspace") == str(root)}
+    paths.update(str(read["path"]) for row in evidence
+                 if row.get("success") and row.get("turn_id") == turn_id
+                 and row.get("workspace_generation") == generation
+                 and row.get("tool") in {"read_file", "read_file_snapshot"}
+                 and isinstance(read := row.get("read_receipt"), dict) and read.get("path"))
+    return {"workspace": str(root), "generation": generation, "request_index": request_index,
+            "artifact_paths": sorted(paths)}
+
+
+def prior_inspected_target(workspace: Path, generation: int, request_index: int, previous: dict) -> Path | None:
+    if previous.get("generation") != generation or previous.get("request_index") != request_index - 1:
+        return None
+    return prior_artifact_target(workspace, previous)
 
 
 def bound_file_bytes(workspace: Path, path: Path) -> bytes:
@@ -153,7 +183,7 @@ def prior_field_path(workspace, prompt, binding):
 
 
 def compare_json_edit(prompt, previous, current):
-    match = _JSON_EDIT.fullmatch(prompt)
+    match = _JSON_EDIT.fullmatch(prompt) or _JSON_FILE_FOLLOWUP.fullmatch(prompt)
     if not match:
         return None
     try:
