@@ -8,7 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Event, Thread
 
 from .gpu_devices import device_names, discover_devices, native_path
 from .model_acquisition import _qubitz_model_download_offline
@@ -63,7 +66,26 @@ def fit_arguments(devices, weight_bytes, num_ctx, *, max_context, margin_mib, kv
             "--cache-type-k", kv_type, "--cache-type-v", kv_type]
 
 
-def _windows_host_available():
+@dataclass(frozen=True)
+class HostMemory:
+    physical: int | None = None
+    commit: int | None = None
+    wsl_or_linux: int | None = None
+
+    def available(self) -> int:
+        return min(value for value in (self.physical, self.commit, self.wsl_or_linux) if value is not None)
+
+    def labels(self) -> str:
+        return "; ".join(
+            f"{name}: {value / GIB:.2f} GiB"
+            for name, value in (("Windows available RAM", self.physical),
+                                ("Windows commit headroom", self.commit),
+                                ("Linux/WSL available RAM", self.wsl_or_linux))
+            if value is not None
+        )
+
+
+def _windows_host_snapshot():
     executable = shutil.which("powershell.exe") or "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
     script = (
         "$ErrorActionPreference='Stop'; "
@@ -76,24 +98,67 @@ def _windows_host_available():
     free, limit, committed = json.loads(result.stdout)
     if not all(type(value) is int and value >= 0 for value in (free, limit, committed)) or not 0 <= committed <= limit:
         raise RuntimeError("Invalid Windows physical-memory or commit snapshot.")
-    return min(free, limit - committed)
+    return HostMemory(free, limit - committed)
 
 
-def host_available_bytes(executable, *, in_wsl):
+def host_memory_snapshot(executable, *, in_wsl) -> HostMemory:
     try:
         if os.name == "nt" or in_wsl:
-            host = _windows_host_available()
+            host = _windows_host_snapshot()
             if os.name == "nt" or executable.lower().endswith(".exe"):
                 return host
         else:
-            host = 2**64
+            host = HostMemory()
         text = Path("/proc/meminfo").read_text(encoding="ascii")
         row = re.search(r"(?m)^MemAvailable:\s+(\d+) kB$", text)
         if row is None:
             raise ValueError("MemAvailable not reported")
-        return min(host, int(row[1]) * 1024)
+        return HostMemory(host.physical, host.commit, int(row[1]) * 1024)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         raise RuntimeError("Cannot verify available host RAM and commit for dense-model CPU overflow.") from exc
+
+
+def host_available_bytes(executable, *, in_wsl):
+    from .startup_progress import report
+
+    snapshot = host_memory_snapshot(executable, in_wsl=in_wsl)
+    report(f"Host memory before launch: {snapshot.labels()}. Paging is not counted as available RAM")
+    return snapshot.available()
+
+
+@contextmanager
+def watch_host_memory(server, callback, *, in_wsl, interval=15, threshold=2 * GIB):
+    """Warn only after two low samples for this owned generation request."""
+    process = getattr(server, "process", None)
+    poll = getattr(process, "poll", None)
+    if not callable(poll) or not callable(callback) or poll() is not None:
+        yield
+        return
+    done = Event()
+
+    def watch() -> None:
+        with suppress(OSError, RuntimeError, TypeError, ValueError):
+            wsl = bool(in_wsl() if callable(in_wsl) else in_wsl)
+            executable = server.resolve_executable()
+            low = 0
+            while not done.wait(interval) and server.process is process and poll() is None:
+                try:
+                    snapshot = host_memory_snapshot(executable, in_wsl=wsl)
+                except RuntimeError:
+                    low = 0
+                    continue
+                low = low + 1 if snapshot.available() < threshold else 0
+                if low >= 2:
+                    if not done.is_set() and server.process is process and poll() is None:
+                        callback("status", f"Sustained low host memory: {snapshot.labels()}. "
+                                 "The current request was not restarted or retried.")
+                    return
+
+    Thread(target=watch, daemon=True, name="qubitz-host-memory").start()
+    try:
+        yield
+    finally:
+        done.set()
 
 
 def strip_fit_options(argv):

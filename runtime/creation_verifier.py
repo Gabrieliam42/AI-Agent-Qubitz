@@ -8,6 +8,7 @@ import builtins
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import symtable
@@ -19,6 +20,7 @@ from pathlib import Path
 from types import ModuleType
 
 _MAX_SOURCE = 128 * 1024
+_UNDEFINED_NAMES = "python_undefined_names"
 _SELF_TEST_FLAGS = frozenset({"--selftest", "--self-test"})
 _STARTUP_MARKER = "QUBITZ_TK_CONSTRUCTION "
 _BEHAVIOR_MARKER = "QUBITZ_REQUEST_BEHAVIOR_PASSED "
@@ -222,7 +224,10 @@ def creation_source(workspace: Path, target: Path, digest: str) -> bytes:
 
 
 def probe_plan(source: bytes) -> list[tuple[str, str]]:
-    tree = ast.parse(source)
+    return _runtime_probe_plan(ast.parse(source))
+
+
+def _runtime_probe_plan(tree: ast.AST) -> list[tuple[str, str]]:
     tk = any(
         isinstance(node, ast.ImportFrom) and node.module == "tkinter"
         or isinstance(node, ast.Import) and any(alias.name == "tkinter" for alias in node.names)
@@ -387,12 +392,76 @@ def _wait_verified(receipt: dict, code: int) -> bool:
                 and receipt.get("supervisor_actual_wait") is True)
 
 
+def _installed_ruff() -> Path | None:
+    # Do not discover executables in the artifact workspace or use its selected interpreter.
+    directory = Path(sys.executable).absolute().parent
+    candidates = ((directory / "ruff.exe", directory / "Scripts" / "ruff.exe")
+                  if os.name == "nt" else (directory / "ruff",))
+    return next((path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None)
+
+
+def _ruff_undefined_names(tree, source, target, digest, *, timeout, cancel_event) -> dict:
+    result = {"kind": _UNDEFINED_NAMES, "path": str(target), "sha256": digest,
+              "provider": "Ruff F821", "behavior_verified": False, "status": "unavailable"}
+
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Static verification cancelled")
+
+    check_cancelled()
+    if any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+           for node in ast.walk(tree)):
+        return dict(result, reason="Wildcard imports prevent a conclusive undefined-name check")
+    ruff = _installed_ruff()
+    if ruff is None:
+        return dict(result, reason="Ruff is not installed alongside the verifier's Python")
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        completed = subprocess.run(
+            [str(ruff), "check", "--isolated", "--no-cache", "--no-fix", "--ignore-noqa",
+             "--select", "F821", "--target-version", "py312", "--output-format", "json",
+             "--stdin-filename", "artifact.py", "-"],
+            input=source, capture_output=True, check=False, cwd=ruff.parent,
+            env={key: value for key, value in os.environ.items() if not key.upper().startswith("RUFF_")},
+            timeout=min(timeout, 3), **options,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        check_cancelled()
+        return dict(result, reason=f"Ruff could not complete ({type(exc).__name__})")
+    check_cancelled()
+    result["returncode"] = completed.returncode
+    try:
+        findings = json.loads(completed.stdout)
+    except (ValueError, RecursionError):
+        findings = None
+    if completed.returncode == 0 and findings == []:
+        return dict(result, status="passed")
+    if completed.returncode == 1 and isinstance(findings, list) and findings and all(
+        isinstance(item, dict) and item.get("code") == "F821" and isinstance(item.get("message"), str)
+        and isinstance(item.get("location"), dict) and type(item["location"].get("row")) is int
+        and type(item["location"].get("column")) is int
+        for item in findings
+    ):
+        lines = [f"Line {item['location']['row']}:{item['location']['column']}: {item['message'][:160]}"
+                 for item in findings[:5]]
+        return dict(result, status="failed", reason=f"Ruff F821 ({len(findings)}): " + "; ".join(lines))
+    return dict(result, reason=f"Ruff did not return a conclusive F821 result (exit {completed.returncode})")
+
+
+def _static_notice(check: dict) -> str:
+    reason = f": {check['reason']}" if check.get("reason") else ""
+    return f"Saved Python undefined-name check {check['status']}{reason}. This is not behavior verification."
+
+
 def verify_creation(workspace, target, digest, python, *, windows=False, cancel_event=None,
-                    timeout=20, convert=str, requested_checks="", startup_only=False) -> list[dict]:
+                    timeout=20, convert=str, requested_checks="", startup_only=False,
+                    check_undefined_names=False) -> list[dict]:
+    """Run the scoped probes; saved-revision callers opt into independent static diagnostics."""
     from runtime.command_receipts import run_owned_command
 
     source = creation_source(workspace, target, digest)
-    plan = probe_plan(source)
+    tree = ast.parse(source)
+    plan = _runtime_probe_plan(tree)
     risk = _interactive_code_risk(source, plan)
     if risk:
         return [{"kind": "python_interactive_static", "path": str(target), "sha256": digest,
@@ -403,15 +472,21 @@ def verify_creation(workspace, target, digest, python, *, windows=False, cancel_
         _request_cases(requested_checks)
         plan.insert(0, ("request_behavior", "--request-behavior"))
     results = []
+    if check_undefined_names:
+        results.append(_ruff_undefined_names(tree, source, target, digest, timeout=timeout, cancel_event=cancel_event))
     for kind, argument in plan:
         if creation_source(workspace, target, digest) != source:
             raise ValueError("Saved Python revision changed between probes")
+        result = {"kind": kind, "path": str(target), "sha256": digest,
+                  "behavior_verified": False, "status": "unavailable"}
+        if python is None:
+            results.append(dict(result, reason="No compatible target Python was verified"))
+            continue
         flag = "--tk-construction" if kind == "tk_widget_construction" else argument
         command = [str(python), "-IB", convert(Path(__file__).resolve()), flag, convert(target), digest]
         if kind == "request_behavior":
             command.append(requested_checks)
-        result = {"kind": kind, "path": str(target), "sha256": digest,
-                  "interpreter": str(python), "behavior_verified": False, "status": "unavailable"}
+        result["interpreter"] = str(python)
         try:
             code, stdout, stderr, receipt = run_owned_command(
                 command, cwd=workspace, timeout_seconds=timeout, windows=windows, cancel_event=cancel_event,
@@ -510,14 +585,15 @@ async def verify_committed_tk_edit(runner, prompt, callback, *, select_python, c
         callback("status", "Checking the exact edited revision locally; no unrelated project suite will run.")
     try:
         chosen = await asyncio.wait_for(asyncio.to_thread(select_python), 15)
-        if not allowed() or chosen is None:
-            return "Startup verification unavailable: no compatible authorized Python was verified."
-        python, _runner_kind = chosen
-        native = python.suffix.casefold() == ".exe"
+        if not allowed():
+            return "Startup verification unavailable: the verification authority changed."
+        python = chosen[0] if chosen is not None else None
+        native = python is not None and python.suffix.casefold() == ".exe"
         behavior = {"requested_checks": requested} if requested else {}
         checks = await asyncio.to_thread(
             verify_creation, workspace, target, digest, python, windows=native, startup_only=True,
-            cancel_event=runner._cancel_event, convert=convert if native else str, **behavior,
+            cancel_event=runner._cancel_event, convert=convert if native else str, check_undefined_names=True,
+            **behavior,
         )
     except InterruptedError:
         runner._raise_if_cancelled()
@@ -527,28 +603,36 @@ async def verify_committed_tk_edit(runner, prompt, callback, *, select_python, c
     if not allowed():
         runner._raise_if_cancelled()
         return "Startup verification unavailable: the verification authority changed."
+    static = next((check for check in checks if check["kind"] == _UNDEFINED_NAMES), None)
+    startup_checks = [check for check in checks if check["kind"] != _UNDEFINED_NAMES]
+    startup_passed = bool(startup_checks) and all(check["status"] == "passed" for check in startup_checks)
+    if static is not None:
+        broker.evidence.append({"tool": "wrapper_edited_python_static", "turn_id": turn,
+                                "workspace_generation": generation, "categories": [],
+                                "success": static["status"] == "passed", "verification_checks": [static]})
     broker.evidence.append({"tool": "wrapper_edited_python_startup", "turn_id": turn,
-                            "workspace_generation": generation, "categories": [],
-                            "success": bool(checks) and all(check["status"] == "passed" for check in checks),
-                            "verification_checks": checks})
-    if checks and all(check["status"] == "passed" for check in checks):
-        requested_pass = next((check for check in checks if check.get("behavior_verified")), None)
+                            "workspace_generation": generation, "categories": [], "success": startup_passed,
+                            "verification_checks": startup_checks})
+    if startup_passed:
+        requested_pass = next((check for check in startup_checks if check.get("behavior_verified")), None)
         summary = (
             "Tk widget construction passed for the saved edit. "
-            if any(check["kind"] == "tk_widget_construction" for check in checks) else ""
+            if any(check["kind"] == "tk_widget_construction" for check in startup_checks) else ""
         )
-        if any(check.get("layout_status") == "passed" for check in checks):
+        if any(check.get("layout_status") == "passed" for check in startup_checks):
             summary += "Scoped grid overlap check passed. "
         summary += (
             f"{requested_pass['assertions']} request-supplied assertion(s) passed; other behavior was not verified."
             if requested_pass is not None else "Interactive behavior was not verified."
         )
-    elif any(check.get("layout_status") == "failed" for check in checks):
-        issue = next(check["reason"] for check in checks if check.get("layout_status") == "failed")
+    elif any(check.get("layout_status") == "failed" for check in startup_checks):
+        issue = next(check["reason"] for check in startup_checks if check.get("layout_status") == "failed")
         summary = f"Tk widgets constructed, but layout verification failed: {issue[-500:]}"
     else:
-        detail = "; ".join(f"{check['status']}: {check.get('reason', '')[-500:]}" for check in checks)
+        detail = "; ".join(f"{check['status']}: {check.get('reason', '')[-500:]}" for check in startup_checks)
         summary = "Tk startup not verified: " + (detail or "no startup check completed") + "."
+    if static is not None:
+        summary += " " + _static_notice(static)
     broker._committed_tk_diagnostic = (key, summary)
     return summary
 
@@ -574,8 +658,6 @@ async def verify_saved_python_turn(runner, prompt, callback, *, select_python, c
         return f"Saved-code verification unavailable: {exc}."
     if requested_checks:
         required_probes.add("request_behavior")
-    if not required_probes:
-        return ""
     turn, generation = broker.turn_id, broker.workspace_generation
 
     def permitted():
@@ -590,10 +672,8 @@ async def verify_saved_python_turn(runner, prompt, callback, *, select_python, c
     if getattr(broker, "_saved_python_diagnostics_turn", None) == turn:
         return ""
     broker._saved_python_diagnostics_turn = turn
-    chosen = await asyncio.to_thread(select_python)
-    if chosen is None:
-        return "Saved-code checks were not run because no compatible target Python was verified."
-    python, _runner_kind = chosen
+    chosen = await asyncio.to_thread(select_python) if required_probes else None
+    python = chosen[0] if chosen is not None else None
 
     async def inspect_saved(digest):
         runner._raise_if_cancelled()
@@ -601,12 +681,12 @@ async def verify_saved_python_turn(runner, prompt, callback, *, select_python, c
             return [{"kind": "verification", "status": "unavailable", "reason": "Turn authority changed"}]
         if callback is not None:
             callback("status", "Checking the saved Python revision before completing the turn.")
-        native = python.suffix.casefold() == ".exe"
+        native = python is not None and python.suffix.casefold() == ".exe"
         try:
             results = await asyncio.to_thread(
                 verify_creation, workspace, target, digest, python, windows=native,
                 cancel_event=runner._cancel_event, convert=convert if native else str,
-                requested_checks=requested_checks,
+                requested_checks=requested_checks, check_undefined_names=True,
             )
         except InterruptedError:
             runner._raise_if_cancelled()
@@ -614,18 +694,21 @@ async def verify_saved_python_turn(runner, prompt, callback, *, select_python, c
         except (OSError, ValueError, SyntaxError, RecursionError) as exc:
             results = [{"kind": "verification", "status": "unavailable", "reason": str(exc)[:600]}]
         runner._raise_if_cancelled()
-        if permitted():
-            broker.evidence.append({"tool": "wrapper_saved_python_diagnostics", "turn_id": turn,
-                                    "workspace_generation": generation, "categories": [],
-                                    "success": bool(results) and all(item["status"] == "passed" for item in results),
-                                    "verification_checks": results})
+        if not permitted():
+            return [{"kind": "verification", "status": "unavailable", "reason": "Turn authority changed"}]
+        broker.evidence.append({"tool": "wrapper_saved_python_diagnostics", "turn_id": turn,
+                                "workspace_generation": generation, "categories": [],
+                                "success": bool(results) and all(item["status"] == "passed" for item in results),
+                                "verification_checks": results})
         return results
 
     digest = initial
     checks = await inspect_saved(digest)
-    failures = [item for item in checks if item["status"] == "failed"]
+    runtime_checks = [item for item in checks if item["kind"] != _UNDEFINED_NAMES]
+    # F821 cannot resolve dynamic bindings; it must not initiate an automatic edit.
+    failures = [item for item in runtime_checks if item["status"] == "failed"]
     progress = getattr(broker, "action_progress", None)
-    if (failures and all(item["status"] in {"passed", "failed"} for item in checks)
+    if (failures and all(item["status"] in {"passed", "failed"} for item in runtime_checks)
             and permitted() and progress is not None and progress.reserve_recovery("verification_correction")):
         feedback = "\n".join(f"{item['kind']}: {item['reason']}" for item in failures)[-4000:]
         if callback is not None:
@@ -652,16 +735,29 @@ async def verify_saved_python_turn(runner, prompt, callback, *, select_python, c
         elif new_digest != digest:
             return "The saved revision changed during repair; no verification was attributed to the new revision."
 
-    if checks and all(item["status"] == "passed" for item in checks):
-        kinds = ", ".join(item["kind"].replace("_", " ") for item in checks)
-        passed_behavior = next((item for item in checks if item.get("behavior_verified")), None)
+    static = next((item for item in checks if item["kind"] == _UNDEFINED_NAMES), None)
+    runtime_checks = [item for item in checks if item["kind"] != _UNDEFINED_NAMES]
+    static_notice = _static_notice(static) if static is not None else ""
+    if static is not None and not runtime_checks:
+        if static["status"] == "failed":
+            return static_notice
+        # A static-only pass or unavailable result must not replace the numeric fallback.
+        if callback is not None:
+            callback("status", static_notice)
+        return ""
+    if runtime_checks and all(item["status"] == "passed" for item in runtime_checks):
+        kinds = ", ".join(item["kind"].replace("_", " ") for item in runtime_checks)
+        passed_behavior = next((item for item in runtime_checks if item.get("behavior_verified")), None)
         if passed_behavior:
-            return (f"Saved-code checks passed ({kinds}); {passed_behavior['assertions']} request-supplied "
-                    "assertion(s) verified. Behavior outside those assertions was not verified.")
-        return f"Saved-code diagnostics passed ({kinds}). They do not prove requested behavior."
-    notices = [f"{item['kind'].replace('_', ' ')} {item['status']}: {item.get('reason', '')[-500:]}"
-               for item in checks if item["status"] != "passed"]
-    return "Saved-code diagnostics: " + ("; ".join(notices) or "no conclusive check ran") + "."
+            summary = (f"Saved-code checks passed ({kinds}); {passed_behavior['assertions']} request-supplied "
+                       "assertion(s) verified. Behavior outside those assertions was not verified.")
+        else:
+            summary = f"Saved-code diagnostics passed ({kinds}). They do not prove requested behavior."
+    else:
+        notices = [f"{item['kind'].replace('_', ' ')} {item['status']}: {item.get('reason', '')[-500:]}"
+                   for item in runtime_checks if item["status"] != "passed"]
+        summary = "Saved-code diagnostics: " + ("; ".join(notices) or "no conclusive check ran") + "."
+    return f"{summary} {static_notice}" if static_notice else summary
 
 
 if __name__ == "__main__":

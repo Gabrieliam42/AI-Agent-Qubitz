@@ -31,14 +31,14 @@ is also available in the 72 GB VRAM+ tier.
 - Keeps as much of the model as safely fits in aggregate VRAM and leaves unavoidable overflow in system RAM.
 - Uses the pinned [llama.cpp b10809 build](https://github.com/ggml-org/llama.cpp/releases/tag/b10809) with MTP off.
 
-### Optional MTP
+### Multi-token prediction (MTP)
 
-On a default Qubitz-owned launch, MTP selects a cached `Shared Q8` head first,
-then `Shared Q4`. Without a cached head it starts off. Use the GUI toggle and
-head selector to change that choice. If the compatible runtime is missing, Qubitz can prepare the pinned
-Windows runtime online. A fresh [Shared MTP build](https://github.com/danielhanchen/llama.cpp/commit/6fcaa16f4b360649933a54d1f91ad40ed35c0e11) requires Git, CUDA 12.9,
+MTP is On by default for Qubitz-owned launches. It prefers cached `Shared Q8`,
+then cached `Shared Q4`. If neither is cached, it selects `Shared Q8` and
+downloads the pinned head at the next online backend startup. Use the GUI
+toggle and head selector to change the selection. A fresh [Shared MTP build](https://github.com/danielhanchen/llama.cpp/commit/6fcaa16f4b360649933a54d1f91ad40ed35c0e11) requires Git, CUDA 12.9,
 Visual Studio 2022 C++ and CMake tools, and a Windows-drive workspace under WSL.
-Qubitz does not install those tools or download the head. Offline use requires
+Qubitz does not install those build tools. Offline MTP requires
 the complete cache. Switch only after the current task and owned backend stop.
 
 `Shared Q4` uses `mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf` and `Shared Q8`

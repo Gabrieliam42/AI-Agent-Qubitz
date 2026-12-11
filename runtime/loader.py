@@ -64,6 +64,10 @@ def initialize_variant(namespace: dict[str, Any], spec: dict[str, Any]) -> None:
 
     if SHARD_KEY in namespace:
         install_glm53_mtp(namespace)
+    if "QWEN38_FLASH_NEXT_TUNING_ENV_PREFIX" in namespace:
+        from .qwen_flash_runtime import install_mtp_policy
+
+        install_mtp_policy(namespace)
     install_mtp_defaults(namespace)
     install_session_controls(namespace)
     if ui_initializer is not None:

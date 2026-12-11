@@ -22,8 +22,8 @@ Local-inference Qubitz variant for DeepSeek-V4-Flash-0731 UD-IQ4_XS.
 - Uses all backend-visible compatible GPUs, layer splitting, correctness-first `f16` KV cache, automatic fit, and a 1536 MiB safety margin per GPU. Quantized K cache remains an explicit benchmark override because affected upstream DeepSeek-V4 builds can silently produce corrupted output with it.
 - Uses isolated official llama.cpp `b10982` for DeepSeek-V4 architecture support.
 - `UD-IQ4_XS` is selected instead of `UD-IQ4_NL` to reduce RAM and transfer pressure on this 48 GB VRAM plus 128 GB RAM host.
-- DSpark is off by default. **MTP On** selects [DSpark](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF/blob/main/dspark/README.md), not an embedded MTP head. The separate **N-gram** preference is applied only when the selected runtime supports it.
-- With DSpark selected, Qubitz checks the target shards and available memory before acquiring the pinned [10.90 GB Q8_0 draft](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF/blob/main/dspark-DeepSeek-V4-Flash-0731-Q8_0.gguf) from the repository root. It verifies the draft checksum, adds 2 GiB of fit margin per GPU, and places the draft's routed experts in host RAM. The draft follows the target's device selection.
+- **MTP** defaults to **On** for the standard local launch and selects [DSpark](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF/blob/main/dspark/README.md), not an embedded MTP head. Turn it **Off** to launch without the draft. Custom model and server overrides do not auto-select DSpark. The separate **N-gram** preference is applied only when the selected runtime supports it.
+- At backend startup, Qubitz checks the target shards and available memory before automatically acquiring the pinned [10.90 GB Q8_0 draft](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF/blob/main/dspark-DeepSeek-V4-Flash-0731-Q8_0.gguf) if it is not cached and downloads are allowed. It verifies the draft checksum, adds 2 GiB of fit margin per GPU, and places the draft's routed experts in host RAM. The draft follows the target's device selection.
 - DSpark needs a fresh Qubitz-owned backend. It may make CPU-offloaded inference slower, and outputs may differ from target-only inference.
 
 ## Qubitz Behavior
@@ -42,7 +42,7 @@ Local-inference Qubitz variant for DeepSeek-V4-Flash-0731 UD-IQ4_XS.
 - Launch shard: `DeepSeek-V4-Flash-0731-UD-IQ4_XS-00001-of-00004.gguf`; all four shards are required.
 - Requested context ceiling: `262144` tokens; default maximum output: `16384` tokens.
 - Embedding model: `Qwen3-Embedding-0.6B Q8 + Qwen3-Reranker-0.6B Q8`.
-- Uses isolated llama.cpp `b10982`, automatic multi-GPU layer fitting, a `131072` fit minimum, and `f16` K/V cache. There is no embedded MTP head or background prewarm; the optional DSpark Q8_0 draft is separate.
+- Uses isolated llama.cpp `b10982`, automatic multi-GPU layer fitting, a `131072` fit minimum, and `f16` K/V cache. There is no embedded MTP head or background prewarm; the DSpark Q8_0 draft is a separate file.
 - This profile block reflects current source metadata; live download, load, effective context, and quality still require runtime verification.
 
 ## Behavioral Compatibility Evidence

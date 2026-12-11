@@ -12,11 +12,18 @@ from pathlib import Path
 from uuid import uuid4
 
 from .native_runtime import cancelled, digest, offline, run_owned
+from .startup_progress import hub_download_status, report
 
 OFFICIAL_REPOSITORY = "https://github.com/ggml-org/llama.cpp"
 FORK_REPOSITORY = "https://github.com/danielhanchen/llama.cpp"
 SHARED_COMMIT = "6fcaa16f4b360649933a54d1f91ad40ed35c0e11"
 SHARED_TAG = "unsloth-mtp-6fcaa16f"
+SHARED_HEAD_REPO = "unsloth/Qwen3.8-Flash-Next-GGUF"
+SHARED_HEAD_REVISION = "766911a6b7369840a91dbcd95f9f997acaab6cd6"
+SHARED_HEADS = {
+    "shared-q4": ("mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 1907151936),
+    "shared-q8": ("mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf", 2786568256),
+}
 OFFICIAL_ARCHIVES = {
     "b10809": "c77bfcd9ed8d91e8721a2d6a290b907fddd4fa5412a47b21c6fa1709116b85f9",
     "b11887": "de6805092f1bf48e2587d083f522e6fd2d8254ee5eadfb16061516fb8dd82892",
@@ -239,6 +246,77 @@ def prepare_runtime(base, root, tag, *, report=None, cancel_event=None):
     return {**result, "downloaded": True}
 
 
+def install_mtp_policy(namespace):
+    base = namespace["_APP"].base
+    if base.DEFAULT_HF_GGUF_REPO_ID != SHARED_HEAD_REPO:
+        return
+    status = base.qubitz_mtp_status
+    configure = base.qubitz_configure_mtp
+    preflight = namespace["_model_storage_preflight"]
+
+    def head_path(config, mode):
+        root = base.config_runtime_workspace(config)
+        directory = root / ".cache" / "models" / SHARED_HEAD_REPO
+        name, size = SHARED_HEADS[mode]
+        path = directory / "MTP" / name
+        if path.resolve() != path or path.is_symlink():
+            raise RuntimeError("Shared MTP requires an unaliased project-local head path.")
+        return root, directory, path, size
+
+    def shared_status(config):
+        result = status(config)
+        mode = result["selected_head"]
+        if mode not in SHARED_HEADS:
+            return result
+        try:
+            _, _, path, size = head_path(config, mode)
+            cached = path.is_file() and path.stat().st_size == size
+        except (OSError, RuntimeError):
+            cached = False
+        return {
+            **result, "default_available": cached, "default_pending": True,
+            "detail": (
+                "On uses the pinned shared head and fork; integrity is checked at launch."
+                if cached else "The selected pinned shared head is prepared at backend startup when online."
+            ),
+        }
+
+    def configure_shared(config, enabled, mode=None):
+        if enabled is not True:
+            return configure(config, enabled, mode)
+        # Keep the variant's mode validation; defer head acquisition to an owned launch.
+        configure(config, False, mode)
+        config.mtp_enabled = True
+
+    def prepare_head(config, mode):
+        root, directory, path, size = head_path(config, mode)
+        if path.exists():
+            if not path.is_file() or path.stat().st_size != size:
+                raise RuntimeError(f"Invalid cached MTP head size: {path.name}; the file was left untouched.")
+            return
+        if offline() or str(getattr(config, "network_mode", "")).casefold() == "offline":
+            raise RuntimeError(f"Shared MTP requires {path.name}, but downloads are disabled offline.")
+        from huggingface_hub import hf_hub_download
+
+        relative = f"MTP/{path.name}"
+        report(f"Checking storage for Qwen3.8 Shared MTP head {path.name}")
+        receipt = preflight(root, SHARED_HEAD_REPO, path.name, subdir="MTP", revision=SHARED_HEAD_REVISION)
+        if [(row["file"], row["size"]) for row in receipt["files"]] != [(relative, size)]:
+            raise RuntimeError("Unexpected Shared MTP metadata; no download was attempted.")
+        with hub_download_status(hf_hub_download, "Qwen3.8 Shared MTP head", size) as progress_options:
+            result = hf_hub_download(
+                repo_id=SHARED_HEAD_REPO, filename=relative, revision=SHARED_HEAD_REVISION,
+                local_dir=directory, **progress_options,
+            )
+        if Path(result).resolve() != path or path.resolve() != path or not path.is_file() or path.stat().st_size != size:
+            raise RuntimeError("Shared MTP download did not produce the expected unaliased file.")
+        # The existing launch argument builder checks the pinned SHA-256 before use.
+
+    base.qubitz_mtp_status = shared_status
+    base.qubitz_configure_mtp = configure_shared
+    base._qubitz_prepare_qwen_shared_head = prepare_head
+
+
 def install(base, runtime_tag, mtp_mode):
     if getattr(base, "_QUBITZ_QWEN38_FLASH_NEXT_RUNTIME_INSTALLED", False):
         return
@@ -292,6 +370,10 @@ def install(base, runtime_tag, mtp_mode):
             if info is None:
                 yield
                 return
+            prepare_head = getattr(base, "_qubitz_prepare_qwen_shared_head", None)
+            mode = mtp_mode(config)
+            if getattr(config, "mtp_enabled", None) is True and mode in SHARED_HEADS and prepare_head:
+                prepare_head(config, mode)
             previous = config.llama_server_path
             selected = str(info["executable"])
             config.llama_server_path = selected

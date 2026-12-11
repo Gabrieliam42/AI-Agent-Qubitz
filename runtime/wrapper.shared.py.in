@@ -6283,6 +6283,7 @@ def _patch_streaming_chat(base: Any) -> None:
         _apply_file_creation_schema(self, payload, kwargs)
         _apply_recovery_template_prefill(self, payload)
         _apply_template_reasoning(self, payload, focused_patch=bool(kwargs.get("_qubitz_focused_patch")))
+        from runtime.dense_split_gguf import watch_host_memory
         from runtime.file_draft import phase
         from runtime.startup_progress import WaitingStatus
 
@@ -6292,6 +6293,8 @@ def _patch_streaming_chat(base: Any) -> None:
         with WaitingStatus(
             (lambda message: status("status", message)) if callable(status) else None,
             "Waiting for model response; per-phase progress is unavailable on this transport",
+        ), watch_host_memory(
+            getattr(self, "server_process", None), status, in_wsl=getattr(base, "in_wsl", None),
         ):
             raw = self._call_with_fallback("post_json", "/v1/chat/completions", payload)
         _check_user_cancellation()
@@ -6357,6 +6360,7 @@ def _patch_streaming_chat(base: Any) -> None:
         from uuid import uuid4
 
         request_id = uuid4().hex
+        from runtime.dense_split_gguf import watch_host_memory
         from runtime.file_draft import StreamDraft, phase
         from runtime.generation_telemetry import LiveTokenMeter, prompt_progress
         from runtime.startup_progress import WaitingStatus
@@ -6365,7 +6369,7 @@ def _patch_streaming_chat(base: Any) -> None:
         progress_broker = progress_context.get() if progress_context is not None else None
         draft = StreamDraft(progress_broker)
         generated = False
-        last_prefill = (-1, 0)
+        last_prefill = (0, 0)
         prefill_started = last_prefill_status_at = time.monotonic()
         prefill_callback = getattr(progress_broker, "callback", None)
         if callable(prefill_callback) and planning in {"low", "budget_requested", "unverified"}:
@@ -6415,7 +6419,9 @@ def _patch_streaming_chat(base: Any) -> None:
                                 "apply_text_patches", "write_file", "call_project_mcp_tool"})
         try:
             _check_user_cancellation()
-            with waiting, _http_client() as client, _cancellable_request() as options:
+            with waiting, watch_host_memory(
+                getattr(self, "server_process", None), prefill_callback, in_wsl=getattr(base, "in_wsl", None),
+            ), _http_client() as client, _cancellable_request() as options:
                 options = {**options, "headers": {**options.get("headers", {}), "X-Qubitz-Request-Id": request_id}}
                 with client.stream(
                     "POST",
@@ -11867,13 +11873,20 @@ def _score_implicit_entrypoint_capabilities(prompt: str, candidate_path: Path) -
             raw_prompt = broker.current_prompt or user_prompt
             edit_targets, deferred_rerun = self._focused_edit_for_prompt(raw_prompt) if route_name == "retrieval_plus_model" else ((), None)
             compact_edit = bool(edit_targets)
+            route_features = getattr(getattr(self, "_route_decision", None), "features", {})
+            query_scope = route_features.get("query_classification", {})
             compact_creation = (
-                route_name == "named_file_operation"
+                route_name in {"named_file_operation", "retrieval_plus_model"}
                 and task_intent.conversation_relation == "new_request"
                 and not task_intent.semantic.scoped_prohibitions
                 and fresh_named_creation(broker)
                 and len(broker.creation_targets) == 1
                 and all(Path(path).suffix.casefold() in CODE_SUFFIXES for path in broker.creation_targets)
+                and (route_name == "named_file_operation" or (
+                    getattr(self, "_qubitz_exact_retrieval_scope", False)
+                    and query_scope.get("inspection_level") == "exact_targets"
+                    and query_scope.get("project_context_required") is False
+                ))
                 and not re.search(r"\b(?:pyinstaller|one-file executable|package manifest|build pipeline)\b",
                                   user_prompt, re.IGNORECASE)
             )
@@ -11898,7 +11911,7 @@ def _score_implicit_entrypoint_capabilities(prompt: str, candidate_path: Path) -
             discovery_context = getattr(self, "_active_discovery_context", "")
             discovery_section = (
                 "\n\nRelevant dynamic workspace memory:\n" + discovery_context
-                if discovery_context
+                if discovery_context and not compact_creation
                 and route_name
                 not in {"project_independent", "scoped_project_action", "simple_answer"}
                 else ""
@@ -11935,10 +11948,10 @@ def _score_implicit_entrypoint_capabilities(prompt: str, candidate_path: Path) -
                     "after the patch is committed; do not call any execution tool or claim that the rerun passed."
                 )
             status = getattr(self, "_active_callback", None)
-            if (route_name == "named_file_operation" or compact_edit) and status is not None:
+            if (route_name == "named_file_operation" or compact_creation or compact_edit) and status is not None:
                 harness = scoped_harness.strip()
                 harness_bytes = len(harness.encode("utf-8")) if harness and harness in rendered_prompt else 0
-                label = "Compact edit" if compact_edit else "Named-file"
+                label = "Compact edit" if compact_edit else "Compact creation" if compact_creation else "Named-file"
                 status("status", f"{label} prepared system prompt before request shaping: {len(system_prompt.encode('utf-8'))} bytes, "
                        f"harness={harness_bytes}, tool policy={len(contract_section.encode('utf-8'))}, "
                        f"workspace memory={len(discovery_section.encode('utf-8'))}.")
@@ -16120,9 +16133,9 @@ def _select_harness_blocks(
         if compact_edit and key == "retrieval_plus_model":
             selected.discard("ANALYSIS")
             selected.add("EDIT")
-        if (compact_creation and key == "named_file_operation"
+        if (compact_creation and key in {"named_file_operation", "retrieval_plus_model"}
                 and blocks.get("CREATE", "").partition("\n")[2].strip()
-                and selected <= {"EDIT", "EXECUTION"}):
+                and selected <= {"EDIT", "EXECUTION"} | set(_HARNESS_ROUTE_BLOCKS[key])):
             creation = blocks["CREATE"]
             version, _, policy = creation.partition("\n")[2].lstrip().partition("\n")
             if version.rstrip("\r") == "Compact creation contract v1." and policy.strip():
@@ -29907,9 +29920,12 @@ def _diagnostic_failure_feedback(prompt: str, prior_context: str) -> bool:
             r"\b(?:traceback|runtimeerror|exception|fatal|segmentation fault|cuda error|"
             r"module(?:notfound)?error|syntaxerror|typeerror|valueerror|keyerror|"
             r"attributeerror|permissionerror|time(?:d)?\s*out)\b|"
+            r"(?:^|\b(?:error\s*:|get|got|gave|gives|raised|reports?)\s*)"
+            r"(?:nameerror|unboundlocalerror|indexerror|assertionerror|"
+            r"zerodivisionerror|overflowerror|filenotfounderror)\s*:\s*\S|"
             r"\bfile\s+[\"'][^\"']+[\"']\s*,\s*line\s+\d+",
             diagnostic_text,
-            re.IGNORECASE,
+            re.IGNORECASE | re.MULTILINE,
         )
     )
     if not diagnostic:
