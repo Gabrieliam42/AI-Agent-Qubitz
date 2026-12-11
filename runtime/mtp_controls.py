@@ -45,31 +45,40 @@ def install_mtp_defaults(namespace):
         if not callable(getattr(base, "qubitz_mtp_status", None)):
             return config
         prefix = namespace.get("QWEN38_FLASH_NEXT_TUNING_ENV_PREFIX")
-        if (prefix and prefix + "MTP" in os.environ
+        if (prefix and any(prefix + option in os.environ for option in ("MTP", "RUNTIME_TAG"))
                 or getattr(config, "mtp_enabled", None) is not None
                 or getattr(config, "llama_server_path", None)
                 or getattr(config, "model_path", None)):
             return config
         if (os.environ.get(getattr(base, "LLAMACPP_SERVER_PATH_ENV_NAME", ""))
                 or os.environ.get(getattr(base, "LLAMACPP_SERVER_URL_ENV_NAME", ""))
+                or os.environ.get(getattr(base, "GGUF_MODEL_PATH_ENV_NAME", ""))
                 or base.normalize_base_url(config.server_url) != base.DEFAULT_LLAMACPP_BASE_URL
                 or config.model_name != base.DEFAULT_MODEL):
             return config
         try:
             status = mtp_control_status(base, config)
-            if (not status["supported"] or status["enabled"]
-                    or status.get("speculation_kind", "mtp") != "mtp"):
+            kind = status.get("speculation_kind", "mtp")
+            dspark_default = kind == "dspark" and status.get("default_enabled") is True
+            if not status["supported"] or status["enabled"] or (kind != "mtp" and not dspark_default):
                 return config
             choices = status.get("head_modes", {})
             heads = sorted(choices, key=lambda label: not bool(re.search(r"\bQ8(?:\b|_)", label, re.IGNORECASE)))
+            pending = None
             for mode in ([choices[label] for label in heads] if heads else [None]):
                 try:
                     candidate = configured_mtp(base, config, True, mode)
                     selected = mtp_control_status(base, candidate)
-                    if selected["enabled"] and selected.get("default_available", selected["available"]):
+                    # An opted-in DSpark draft can be acquired on the next owned launch.
+                    available = selected["available"] if dspark_default else selected.get("default_available", selected["available"])
+                    if selected["enabled"] and available:
                         return candidate
+                    if selected["enabled"] and selected.get("default_pending") and pending is None:
+                        pending = candidate
                 except (ValueError, RuntimeError, OSError):
                     continue
+            if pending is not None:
+                return pending
         except (ValueError, RuntimeError, OSError):
             pass
         return config

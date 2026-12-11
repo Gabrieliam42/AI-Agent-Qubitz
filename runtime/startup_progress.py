@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import os
 import threading
 import time
@@ -94,6 +95,48 @@ def report(stage: str) -> None:
 def report_waiting(stage: str) -> None:
     if (progress := _CURRENT.get()) is not None:
         progress.begin_wait(stage)
+
+
+@contextmanager
+def hub_download_status(download, description: str, size: int):
+    """Use a per-download callback only when the installed transport exposes one."""
+    progress = _CURRENT.get()
+    if progress is None:
+        yield {}
+        return
+    supports_callback = False
+    with suppress(TypeError, ValueError):
+        supports_callback = "tqdm_class" in inspect.signature(download).parameters
+    unit = 1024**2
+    message = f"Downloading {description} ({size / unit:.0f} MiB pinned size)"
+    if not supports_callback:
+        progress.begin_wait(message + "; the downloader does not expose live byte counts")
+        try:
+            yield {}
+        finally:
+            progress.end_wait()
+        return
+
+    from huggingface_hub.utils import tqdm
+
+    class ByteProgress(tqdm):
+        _reported_at = 0.0
+
+        def update(self, n=1):
+            before = self.n
+            result = super().update(n)
+            now = time.monotonic()
+            if (getattr(self, "unit", None) in {"B", "byte", "bytes"} and self.total == size
+                    and before < self.n <= size and (now - self._reported_at >= 5 or self.n == size)):
+                self._reported_at = now
+                progress.update(f"Download progress: {description}: {self.n / unit:.0f}/{size / unit:.0f} MiB")
+            return result
+
+    progress.begin_wait(message)
+    try:
+        yield {"tqdm_class": ByteProgress}
+    finally:
+        progress.end_wait()
 
 
 def checked_sha256(stream):

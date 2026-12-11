@@ -115,11 +115,13 @@ decoding settings. Changing the selection applies on the next compatible owned
 server launch, after any existing owned backend is stopped. An external backend
 is not reconfigured.
 
-GLM-5.3-Flash IQ3 and IQ4 start with **MTP On** for a default-model,
-Qubitz-owned launch. They use the embedded draft head, so there is no separate
-download. [DeepSeek V4 Flash 0731 IQ4](AI_Agent_Qubitz_DeepSeek-V4-Flash-0731-IQ4.md)
-starts with its draft off; switching MTP On selects the separate Q8_0 DSpark
-file. Neither option guarantees faster end-to-end tasks.
+**MTP** is On by default for these Qubitz-owned launches. Qwen3.8-Flash-Next
+prefers a cached Shared Q8 head, then cached Shared Q4. If neither is cached,
+the next online launch prepares the pinned Shared Q8 head. GLM-5.3-Flash IQ3
+and IQ4 use their embedded head, with no separate download.
+[DeepSeek V4 Flash 0731 IQ4](AI_Agent_Qubitz_DeepSeek-V4-Flash-0731-IQ4.md)
+uses the separate pinned Q8_0 DSpark draft. Turn MTP Off to disable the draft.
+These settings do not guarantee faster end-to-end tasks.
 
 **LServer** starts the selected cached model's local backend without sending a
 prompt. Wait for readiness before opening its localhost page. **CompactCtx**

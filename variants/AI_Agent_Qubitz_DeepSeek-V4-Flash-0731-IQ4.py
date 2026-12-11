@@ -1334,6 +1334,7 @@ _QUBITZ_VARIANT_SPEC = {'schema_version': 2,
                      '        model_label="DeepSeek-V4-Flash-0731",\n'
                      '        head_label="Q8_0 DSpark draft",\n'
                      '        speculation_label="DSpark",\n'
+                     '        default_enabled=True,\n'
                      '    )\n'
                      '    original_launch_command = server_cls._launch_command\n'
                      '    replaced_options = {\n'

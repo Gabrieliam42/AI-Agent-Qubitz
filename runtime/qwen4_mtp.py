@@ -8,7 +8,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 from .model_acquisition import _qubitz_model_download_offline
-from .startup_progress import checked_sha256, report
+from .startup_progress import checked_sha256, hub_download_status, report
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ def _file_identity(stat):
 
 class Qwen4MTP:
     def __init__(self, base, native_args, *, head=None, preflight=None, model_label="Qwen4",
-                 head_label="Q8_0 head", speculation_label="MTP"):
+                 head_label="Q8_0 head", speculation_label="MTP", default_enabled=False):
         self.base = base
         self.native_args = tuple(native_args)
         self.head = head
@@ -34,6 +34,7 @@ class Qwen4MTP:
         self.model_label = model_label
         self.head_label = head_label
         self.speculation_label = speculation_label
+        self.default_enabled = default_enabled
         self.draft_description = f"{model_label} {speculation_label} head"
         self._verified = None
         self._lock = Lock()
@@ -71,6 +72,7 @@ class Qwen4MTP:
                   if self.head else "On uses the embedded MTP head; no additional model download is needed.")
         return {"supported": True, "enabled": enabled, "available": True,
                 "default_available": cached, "speculation_kind": self.speculation_label.casefold(),
+                "default_enabled": self.default_enabled,
                 "mode": "native" if enabled else "off", "label": label if enabled else "default off", "detail": detail}
 
     @staticmethod
@@ -111,8 +113,9 @@ class Qwen4MTP:
                                          revision=head.revision, repair=False)
                 if [(row["file"], row["size"]) for row in receipt["files"]] != [(relative, head.size)]:
                     raise RuntimeError(f"Unexpected {description} in pinned metadata; no download was attempted.")
-                report(f"Downloading pinned {description} {relative}")
-                result = hf_hub_download(repo_id=repo, filename=relative, revision=head.revision, local_dir=directory)
+                with hub_download_status(hf_hub_download, description, head.size) as progress_options:
+                    result = hf_hub_download(repo_id=repo, filename=relative, revision=head.revision,
+                                             local_dir=directory, **progress_options)
                 if Path(result).resolve() != path or path.resolve() != path or path.is_symlink():
                     raise RuntimeError(f"{description} download did not produce the expected unaliased file.")
 
