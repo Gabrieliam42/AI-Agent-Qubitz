@@ -4,7 +4,7 @@
 
 Qubitz is a WSL2 AI coding agent built around local GGUF inference, with [model launchers](qubitz_variants_list.md) for different VRAM budgets. Shared GUI, CLI, retrieval, MCP/tool, editing, and verification code lives in `runtime/`; each launcher keeps its model-specific settings and an isolated runtime namespace.
 
-The restored [GLM-5.3-Flash IQ4 launcher](AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.md)
+The [GLM-5.3-Flash IQ4 launcher](AI_Agent_Qubitz_GLM-5.3-Flash-UD-IQ4_XS.md)
 targets the 72 GB VRAM+ tier using visible compatible GPUs plus system-RAM overflow and
 can acquire/build its pinned isolated backend online when missing. Compatible
 cached artifacts are reused, and offline or unsupported-stack failures remain
