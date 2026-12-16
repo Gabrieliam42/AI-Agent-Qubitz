@@ -9,7 +9,12 @@ uses the shared `runtime/` package from the project root.
 - Configured context: `1048576` tokens.
 - Managed backend: [stock llama.cpp b12992](https://github.com/ggml-org/llama.cpp/releases/tag/b12992).
 
-The heavier BF16 option is separate from [Q8_0](AI_Agent_Qubitz_Qwen4-35B-A3B-Q8_0.md). MTP is on by default for the standard Qubitz-owned launch and uses the embedded head without a separate download. The full context may require substantial host memory.
+The heavier BF16 option uses the same
+[pinned Q8_0 MTP head as the Q8_0 launcher](AI_Agent_Qubitz_Qwen4-35B-A3B-Q8_0.md),
+not a separate BF16 draft. MTP defaults On for the standard online
+Qubitz-owned launch, and the head is prepared at backend startup if missing.
+Offline, MTP defaults Off if the head is not cached. The full context may
+require substantial host memory.
 
 The tier is a picker label, not a memory guarantee. Qubitz uses compatible
 visible GPUs and can offload overflow to system RAM. Context fit and

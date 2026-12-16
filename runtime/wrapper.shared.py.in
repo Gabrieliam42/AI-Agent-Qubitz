@@ -2512,8 +2512,10 @@ from contextvars import ContextVar
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:108f43d3fecdf5e9> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedGUI:0/FunctionDef:_start_prompt:0
         def _start_prompt(self, prompt: str, *, queued: bool = False) -> None:
+            from runtime.elapsed_clock import elapsed_clock
+
             if not getattr(self, "_qubitz_prompt_timer_armed", False):
-                self._qubitz_prompt_started_at = base.time.perf_counter()
+                self._qubitz_prompt_started_at = elapsed_clock()
             self._qubitz_prompt_timer_armed = False
             previous_run = getattr(self, "_active_gui_run_id", None)
             actions = getattr(self, "_qubitz_host_actions", None)
@@ -5555,6 +5557,8 @@ def _patch_streaming_chat(base: Any) -> None:
     import httpx
     import uuid
 
+    from runtime.elapsed_clock import elapsed_clock
+
     original_chat = base.LlamaCppClient.chat
     original_call_with_fallback = base.LlamaCppClient._call_with_fallback
     original_ensure_model = base.LlamaCppClient.ensure_model
@@ -6370,7 +6374,7 @@ def _patch_streaming_chat(base: Any) -> None:
         draft = StreamDraft(progress_broker)
         generated = False
         last_prefill = (0, 0)
-        prefill_started = last_prefill_status_at = time.monotonic()
+        prefill_started = last_prefill_status_at = elapsed_clock()
         prefill_callback = getattr(progress_broker, "callback", None)
         if callable(prefill_callback) and planning in {"low", "budget_requested", "unverified"}:
             message = {
@@ -6483,16 +6487,17 @@ def _patch_streaming_chat(base: Any) -> None:
                             last_prefill = prefill
                             processed, total = prefill
                             phase(f"Prefill {processed:,}/{total:,}")
-                            now = time.monotonic()
+                            now = elapsed_clock()
                             if callable(prefill_callback) and (processed == total or now - last_prefill_status_at >= 8):
                                 last_prefill_status_at = now
                                 with suppress(Exception):
                                     prefill_callback("status", f"Model prompt processing: {processed:,}/{total:,} tokens ({now - prefill_started:.0f}s elapsed).")
                         if isinstance(event.get("timings"), dict) and prefill is None:
                             timings = event["timings"]
-                            progress.update(timings)
                         choices = event.get("choices") or []
                         if not choices:
+                            if generated:
+                                progress.update(timings)
                             continue
                         choice = choices[0]
                         finish_reason = choice.get("finish_reason") or finish_reason
@@ -6502,6 +6507,8 @@ def _patch_streaming_chat(base: Any) -> None:
                             generated = True
                             observed("decode")
                             phase("Generating")
+                        if generated:
+                            progress.update(timings)
                         reasoning = delta.get("reasoning_content")
                         if isinstance(reasoning, str) and reasoning:
                             if planning in {"budget_requested", "unverified"} and not planning_reported and not (
@@ -6812,7 +6819,7 @@ def _patch_streaming_chat(base: Any) -> None:
         num_predict = request["num_predict"]
         transport = getattr(self, "transport", None)
         if getattr(transport, "label", "") != "direct":
-            started_at = time.perf_counter()
+            started_at = elapsed_clock()
             response = original_chat(
                 self,
                 model_name=model_name,
@@ -6825,7 +6832,7 @@ def _patch_streaming_chat(base: Any) -> None:
                 repeat_penalty=1.02,
             )
             _check_user_cancellation()
-            _record_generation_metrics(self, response, time.perf_counter() - started_at)
+            _record_generation_metrics(self, response, elapsed_clock() - started_at)
             return parse_completion(response, schema_name=schema_name, parse=_parse_json_object, normalized=True)
         payload = {
             "model": model_name,
@@ -6877,7 +6884,7 @@ def _patch_streaming_chat(base: Any) -> None:
                     from runtime.request_timing import observed
 
                     observed("request")
-                    started_at = time.perf_counter()
+                    started_at = elapsed_clock()
                     with _cancellable_request() as options, client.stream(
                         "POST",
                         f"{transport.base_url}/v1/chat/completions",
@@ -6916,7 +6923,7 @@ def _patch_streaming_chat(base: Any) -> None:
                     _record_generation_metrics(
                         self,
                         normalized,
-                        time.perf_counter() - started_at,
+                        elapsed_clock() - started_at,
                     )
                     message = normalized.get("message") or {}
                     # Normalized display messages omit the already-emitted reasoning channel.
@@ -6925,7 +6932,7 @@ def _patch_streaming_chat(base: Any) -> None:
                         finish_reason=normalized.get("finish_reason"),
                         content_characters=len(message.get("content") or ""),
                         reasoning_characters=len(reasoning) if isinstance(reasoning, str) else 0,
-                        duration_seconds=time.perf_counter() - started_at,
+                        duration_seconds=elapsed_clock() - started_at,
                     )
                     return StructuredProposal(parsed, request_metadata)
                 except StructuredResponseError as exc:
@@ -7012,10 +7019,10 @@ def _patch_streaming_chat(base: Any) -> None:
                 from runtime.request_timing import observed
 
                 observed("request")
-                started_at = time.perf_counter()
+                started_at = elapsed_clock()
                 response = _chat(self, **kwargs)
                 observed("response")
-                _record_generation_metrics(self, response, time.perf_counter() - started_at)
+                _record_generation_metrics(self, response, elapsed_clock() - started_at)
                 return response
             except ChatRequestError as exc:
                 if not exc.retryable_loading or attempt == 1:
@@ -9190,7 +9197,7 @@ import os
                                 request_failure_answer(self, exc)
                             raise
                 finally:
-                    finished_at = time.perf_counter()
+                    finished_at = elapsed_clock()
                     timings: dict[str, float] = {
                         "total_seconds": round(finished_at - started_at, 4),
                     }
@@ -13132,6 +13139,7 @@ _HARNESS_ROUTE_BLOCKS = {
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:5374ad6f2dcf975b> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedAgentRunner:0/FunctionDef:run_sync:0
         def run_sync(self, prompt: str, callback: Any = None) -> str:
+            from runtime.elapsed_clock import elapsed_clock
             from runtime.host_actions import parse_request
 
             if parse_request(prompt) is not None:
@@ -13142,7 +13150,7 @@ _HARNESS_ROUTE_BLOCKS = {
             if callable(reset_metrics):
                 reset_metrics()
             self._last_generation_metrics: dict[str, Any] = {}
-            started_at = base.time.perf_counter()
+            started_at = elapsed_clock()
             sampling_state = _sampling_state_snapshot(self.config)
             try:
                 answer = super().run_sync(prompt, callback)
@@ -13152,12 +13160,12 @@ _HARNESS_ROUTE_BLOCKS = {
             read_metrics = getattr(active_llm, "qubitz_generation_metrics", None)
             if callable(read_metrics):
                 self._last_generation_metrics = read_metrics()
-            elapsed_seconds = base.time.perf_counter() - started_at
+            elapsed_seconds = elapsed_clock() - started_at
             telemetry = self._format_completion_telemetry(elapsed_seconds)
             if callable(callback):
                 with suppress(Exception):
                     callback("generation_progress", json.dumps({
-                        "phase": "complete", "final": True,
+                        "phase": "complete", "final": True, "rate_source": "backend_timing",
                         "tok_s": (self._last_generation_metrics.get("typical_tokens_per_second")
                                   or self._last_generation_metrics.get("tokens_per_second")),
                     }))
@@ -13941,7 +13949,9 @@ def _semantic_clause_speech_act(clause: str) -> str:
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:5cd6628c822e3bbb> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedGUI:0/FunctionDef:_worker_run_tagged:0
         def _worker_run_tagged(self, prompt: str, run_id: int) -> None:
-            started_at = getattr(self, "_qubitz_prompt_started_at", base.time.perf_counter())
+            from runtime.elapsed_clock import elapsed_clock
+
+            started_at = getattr(self, "_qubitz_prompt_started_at", elapsed_clock())
             self.agent._last_request_failure = None
 
             def emit(kind: str, message: str) -> None:
@@ -13965,7 +13975,7 @@ def _semantic_clause_speech_act(clause: str) -> str:
                 if not deliver_request_failure(self, exc, run_id):
                     self.event_queue.put((run_id, "error", details))
             else:
-                elapsed_seconds = base.time.perf_counter() - started_at
+                elapsed_seconds = elapsed_clock() - started_at
                 rendered = re.sub(
                     r"\n\n\((?:Elapsed time:\s*)?\d+:\d{2}(?:\s*\|\s*Token speed:[^)]*)?\)\s*$",
                     "",
@@ -14481,11 +14491,17 @@ def _canonical_http_url(value: Any) -> str:
                         handler(message)
                     continue
                 if kind == "generation_progress":
-                    from runtime.generation_telemetry import display_rate
+                    from runtime.generation_telemetry import display_progress
 
+                    rate, generation = display_progress(message)
                     variable = getattr(self, "token_speed_var", None)
                     if variable is not None:
-                        variable.set(display_rate(message))
+                        variable.set(rate)
+                    phase_variable = getattr(self, "_qubitz_work_phase", None)
+                    if generation and phase_variable is not None:
+                        current_phase = phase_variable.get()
+                        if current_phase == "Generating" or current_phase.startswith("Generating ("):
+                            phase_variable.set(generation)
                     continue
                 message = _normalize_terminal_display_text(message)
                 flush_stream_deltas()
@@ -21307,7 +21323,9 @@ def _implicit_entrypoint_prompt_tokens(prompt: str) -> set[str]:
     return tokens
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:a119d053431ba9f8> module/ClassDef:LocalOnlyApp:0/FunctionDef:_build_agent_runner_class:0/ClassDef:EnhancedAgentRunner:0/FunctionDef:_run_sync_locked:0/Assign:Name(id='started_at', ctx=Store()):0
-                started_at = time.perf_counter()
+                from runtime.elapsed_clock import elapsed_clock
+
+                started_at = elapsed_clock()
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:a1491a57e5b66abe> module/ClassDef:LocalOnlyApp:0/FunctionDef:_build_agent_runner_class:0/ClassDef:EnhancedAgentRunner:0/FunctionDef:__init__:0/Assign:Attribute(value=Name(id='self', ctx=Load()), attr='_existing_script_preflight_context', ctx=Store()):0
                 self._existing_script_preflight_context = ""
@@ -26024,7 +26042,7 @@ THINKING_EFFORT_STEP_CAPS: dict[str, int] = {
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:ad3b49cb78b0f528> module/ClassDef:LocalOnlyApp:0/FunctionDef:_build_agent_runner_class:0/ClassDef:EnhancedAgentRunner:0/FunctionDef:_run_sync_locked:0/FunctionDef:mark:0
                 def mark(name: str) -> None:
-                    marks.setdefault(name, time.perf_counter())
+                    marks.setdefault(name, elapsed_clock())
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:ad8a9264e26c3a0c> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedAgentRunner:0/FunctionDef:_request_wrapper_stop:0
         def _request_wrapper_stop(self, reason: str) -> None:
@@ -33912,8 +33930,10 @@ def _entrypoint_requires_command_binding(prompt: str) -> bool:
 # </QUBITZ_SHARED_SYMBOL>
 # <QUBITZ_SHARED_SYMBOL:wrapper:edad5d21b7c5a435> module/FunctionDef:_install_agent_tool_hardening:0/ClassDef:HardenedGUI:0/FunctionDef:_finalize_elapsed_message:0
         def _finalize_elapsed_message(self, message: str) -> str:
-            started_at = getattr(self, "_qubitz_prompt_started_at", base.time.perf_counter())
-            elapsed_seconds = base.time.perf_counter() - started_at
+            from runtime.elapsed_clock import elapsed_clock
+
+            started_at = getattr(self, "_qubitz_prompt_started_at", elapsed_clock())
+            elapsed_seconds = elapsed_clock() - started_at
             rendered = re.sub(
                 r"\n\n\((?:Elapsed time:\s*)?\d+:\d{2}(?:\s*\|\s*Token speed:[^)]*)?\)\s*$",
                 "",
@@ -37110,7 +37130,9 @@ print(json.dumps(result))
                 self._append_transcript("assistant", f"Foreground task: {state}. Queued tasks: {len(self.pending_prompts)}.")
                 return
             if not self.busy:
-                self._qubitz_prompt_started_at = base.time.perf_counter()
+                from runtime.elapsed_clock import elapsed_clock
+
+                self._qubitz_prompt_started_at = elapsed_clock()
                 self._qubitz_prompt_timer_armed = True
             super().send_prompt()
 # </QUBITZ_SHARED_SYMBOL>

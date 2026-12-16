@@ -6,6 +6,7 @@ import re
 from contextlib import contextmanager
 
 INITIAL_LIMIT = 131072
+SHORT_CREATION_WINDOW = 32768
 
 
 def configured_ceiling(config):
@@ -61,8 +62,10 @@ def required_window(input_tokens, output_reserve):
     return ((input_tokens + max(256, output_reserve)) * 10 + 8) // 9
 
 
-def initial_window(ceiling, input_tokens=0, output_reserve=0):
+def initial_window(ceiling, input_tokens=0, output_reserve=0, *, short_creation=False):
     needed = required_window(input_tokens, output_reserve)
+    if short_creation and output_reserve > 0 and needed <= SHORT_CREATION_WINDOW:
+        return min(ceiling, SHORT_CREATION_WINDOW)
     return min(ceiling, max(INITIAL_LIMIT, (needed + 4095) // 4096 * 4096))
 
 

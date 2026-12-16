@@ -75,7 +75,9 @@ stay on with MTP when the backend supports the combination. See
 
 On default local launches, Qwen3.8-Flash-Next uses Shared MTP, GLM-5.3-Flash
 uses its embedded MTP head, and DeepSeek V4 Flash 0731 uses its Q8_0 DSpark
-draft. Turn MTP Off in the desktop header to disable the variant's draft.
+draft. Qwen4-35B uses a separate pinned Q8_0 MTP head, prepared when online or
+reused from cache. Turn MTP Off in the desktop header to disable the variant's
+draft.
 
 ## Models and Files
 

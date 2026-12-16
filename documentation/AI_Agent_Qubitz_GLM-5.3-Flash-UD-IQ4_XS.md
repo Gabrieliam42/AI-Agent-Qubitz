@@ -12,6 +12,9 @@ The default backend is the pinned official llama.cpp v1.1.1 build. Set
 ik_llama.cpp. MTP starts on for the standard Qubitz-owned launch and uses the
 GGUF's embedded draft head. Use the MTP toggle to turn it off.
 
+The official backend can show model-loading percentages when it reports them.
+A completed loading stage does not mean the backend is ready to accept prompts.
+
 New conversation records use local `[HH:MM] Role:` headers and retain full
 emitted reasoning independently of the 12,000-character live tail. Final token
 rates distinguish typical interval-median decoding from actual aggregate average.

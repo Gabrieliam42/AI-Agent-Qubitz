@@ -7,6 +7,7 @@ import shutil
 import site
 import sys
 import tarfile
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -25,7 +26,80 @@ FLAGS = ("--fit", "--fit-target", "--fit-ctx", "--load-mode", "--device", "--spl
 _VERIFIED = {}
 
 
-def model_ready(base_url: str) -> bool:
+_LOAD_WAIT = "llama.cpp reports model loading"
+_LOAD_STAGES = {
+    "text_model": "model weights",
+    "spec_model": "draft model",
+    "mmproj_model": "vision projector",
+}
+_LOAD_FRAME_LIMIT = 16384
+_LOAD_POLL_SECONDS = 5.0
+
+
+def _load_message(event: object) -> str | None:
+    if not isinstance(event, dict) or event.get("event") != "status_change":
+        return None
+    data = event.get("data")
+    if not isinstance(data, dict) or data.get("status") != "loading":
+        return None
+    progress = data.get("progress")
+    if not isinstance(progress, dict):
+        return None
+    stage, value = progress.get("current"), progress.get("value")
+    if not isinstance(stage, str) or stage not in _LOAD_STAGES:
+        return None
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        return None
+    if value == 1:
+        return f"Finished loading {_LOAD_STAGES[stage]} (100%); waiting for model readiness"
+    return f"Loading {_LOAD_STAGES[stage]}: {int(value * 100)}%"
+
+
+def _read_load_message(base_url: str) -> str | None:
+    import httpx
+
+    # v1.1.1 replays a single-line event on connect, even while /health is 503.
+    end = time.monotonic() + 1.0
+    try:
+        with httpx.stream(
+            "GET", base_url.rstrip("/") + "/models/sse", headers={"Accept": "text/event-stream"},
+            timeout=1.0, trust_env=False,
+        ) as response:
+            if response.status_code != 200 or not response.headers.get("content-type", "").startswith("text/event-stream"):
+                return None
+            buffer = bytearray()
+            for chunk in response.iter_raw():
+                if time.monotonic() >= end or len(buffer) + len(chunk) > _LOAD_FRAME_LIMIT:
+                    return None
+                buffer.extend(chunk)
+                while (newline := buffer.find(b"\n")) >= 0:
+                    line = bytes(buffer[:newline]).rstrip(b"\r")
+                    del buffer[:newline + 1]
+                    if line.startswith(b"data:"):
+                        return _load_message(json.loads(line[5:]))
+    except (httpx.HTTPError, ValueError):
+        return None
+    return None
+
+
+class ModelLoadProgress:
+    """Poll the last native loading event at a bounded rate for one owned launch."""
+
+    def __init__(self) -> None:
+        self._next_poll = 0.0
+        self._message = _LOAD_WAIT
+
+    def status(self, base_url: str) -> str:
+        now = time.monotonic()
+        if now >= self._next_poll:
+            self._next_poll = now + _LOAD_POLL_SECONDS
+            message = _read_load_message(base_url)
+            if message is not None:
+                self._message = message
+        return self._message
+
+
+def model_ready(base_url: str, progress: ModelLoadProgress | None = None) -> bool:
     """An HTTP listener can be available before its model is loaded."""
     import httpx
 
@@ -37,7 +111,7 @@ def model_ready(base_url: str) -> bool:
         report("Waiting for the local llama.cpp backend to respond")
         return False
     if response.status_code == 503:
-        report("llama.cpp reports model loading")
+        report(progress.status(base_url) if progress is not None else _LOAD_WAIT)
         return False
     response.raise_for_status()
     if response.status_code != 200 or len(response.content) > 8192:

@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import math
 import re
-import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+from .elapsed_clock import elapsed_clock
 
 
 def positive(value: Any) -> float:
@@ -71,15 +72,15 @@ def completion_speed(metrics: dict) -> str:
     if not average:
         return "Token speed: unavailable"
     if typical:
-        return f"Token speed: {typical:.2f} tokens/s typical; {average:.2f} tokens/s average"
-    return f"Token speed: {average:.2f} tokens/s average"
+        return f"Token speed: {typical:.2f} tokens/s typical; {average:.2f} tokens/s average [backend timing]"
+    return f"Token speed: {average:.2f} tokens/s average [backend timing]"
 
 
 @dataclass
 class LiveTokenMeter:
     request_id: str
     emit: Callable[[str, str], None] | None = None
-    clock: Callable[[], float] = time.monotonic
+    clock: Callable[[], float] = elapsed_clock
     window_seconds: float = 5.0
     samples: deque = field(default_factory=deque)
     last_emit: float = float("-inf")
@@ -89,6 +90,7 @@ class LiveTokenMeter:
     decode_anchor: tuple[float, float] | None = None
     decode_last: tuple[float, float] | None = None
     decode_valid: bool = True
+    generation_started_at: float | None = None
 
     def _decode_interval(self, count: float, seconds: float, final: bool) -> None:
         if not self.decode_valid or not count or not seconds:
@@ -115,11 +117,14 @@ class LiveTokenMeter:
         self, timings: Any = None, *, phase: str = "generating", final: bool = False
     ) -> dict:
         now = self.clock()
+        if phase == "generating" and self.generation_started_at is None:
+            self.generation_started_at = now
         timing = timings if isinstance(timings, dict) else {}
         count = positive(timing.get("predicted_n"))
         seconds = positive(timing.get("predicted_ms")) / 1000
         self._decode_interval(count, seconds, final)
         rate = None
+        rate_source = None
         if count and count >= self.last_count:
             if count > self.last_count:
                 self.samples.append((now, count))
@@ -130,16 +135,22 @@ class LiveTokenMeter:
                 self.samples.popleft()
             if final and seconds:
                 rate = count / seconds
+                rate_source = "backend_timing"
             elif len(self.samples) > 1:
                 elapsed = now - self.samples[0][0]
                 if elapsed >= 1:
                     rate = (count - self.samples[0][1]) / elapsed
+                    rate_source = "client_elapsed"
         result = {
             "request_id": self.request_id,
             "phase": phase,
             "tokens": self.last_count,
             "tok_s": rate,
             "source": "backend_token_counter",
+            "rate_source": rate_source,
+            "generation_elapsed_seconds": (
+                now - self.generation_started_at if self.generation_started_at is not None else None
+            ),
             "final": final,
         }
         if callable(self.emit) and (final or now - self.last_emit >= 0.25):
@@ -175,14 +186,21 @@ def prompt_progress(event: Any) -> tuple[int, int] | None:
     return None
 
 
-def display_rate(message: str) -> str:
+def display_progress(message: str) -> tuple[str, str | None]:
     try:
         event = json.loads(message)
     except (ValueError, TypeError):
-        return "-- tok/s"
+        return "-- tok/s", None
     if not isinstance(event, dict):
-        return "-- tok/s"
+        return "-- tok/s", None
+    phase = event.get("phase")
+    if phase not in {"generating", "complete"}:
+        return "-- tok/s", None
     rate = positive(event.get("tok_s"))
-    if event.get("phase") not in {"generating", "complete"} or not rate:
-        return "-- tok/s"
-    return f"{rate:.2f} tok/s"
+    elapsed = positive(event.get("generation_elapsed_seconds"))
+    generation = f"Generating ({elapsed:.0f}s elapsed)" if phase == "generating" and elapsed else None
+    return (f"{rate:.2f} tok/s" if rate else "-- tok/s"), generation
+
+
+def display_rate(message: str) -> str:
+    return display_progress(message)[0]
