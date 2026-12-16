@@ -102,7 +102,9 @@ indicators do not establish full file integrity or hardware fit.
 
 `DynamicCtx` is On by default. Larger variant windows start at no more than
 131,072 tokens unless the request already needs more, and can grow up to the
-configured variant limit when the owned backend can fit the request. Set it
+configured variant limit when the owned backend can fit the request. Eligible
+short file-creation requests can start at 32,768 tokens or the configured
+ceiling if lower. Set it
 to Off, or pass `--no-dynamic-context` when launching a variant, to request the
 configured window directly. Neither mode guarantees that the full window fits.
 
@@ -120,8 +122,10 @@ prefers a cached Shared Q8 head, then cached Shared Q4. If neither is cached,
 the next online launch prepares the pinned Shared Q8 head. GLM-5.3-Flash IQ3
 and IQ4 use their embedded head, with no separate download.
 [DeepSeek V4 Flash 0731 IQ4](AI_Agent_Qubitz_DeepSeek-V4-Flash-0731-IQ4.md)
-uses the separate pinned Q8_0 DSpark draft. Turn MTP Off to disable the draft.
-These settings do not guarantee faster end-to-end tasks.
+uses its separate pinned Q8_0 DSpark draft.
+[Qwen4-35B](AI_Agent_Qubitz_Qwen4-35B-A3B-Q8_0.md) uses a separate pinned Q8_0
+head; it defaults Off offline if that head is not cached. Turn MTP Off to
+disable the draft. These settings do not guarantee faster end-to-end tasks.
 
 **LServer** starts the selected cached model's local backend without sending a
 prompt. Wait for readiness before opening its localhost page. **CompactCtx**
@@ -211,10 +215,13 @@ Python edits, Qubitz can check bounded numeric cases against the saved revision
 without running the module. These checks cover only the stated cases. Steering takes
 effect at a generation boundary, not the instant you send it.
 
-The `tok/s` display measures model decoding, not total task speed. `-- tok/s`
-means a rate is not available yet. The final summary reports the average and,
-when there is enough timing data, a typical rate based on a token-weighted
-median. These rates exclude model startup, prompt processing, retrieval, and tools.
+The live `tok/s` display measures decoding, not total task speed. `-- tok/s`
+means a rate is not available yet. The displayed generation elapsed time is
+measured on the client and is distinct from the backend's decode timing. The
+final rate is labeled with its timing basis: when backend timing is available,
+the summary reports an average and, with enough samples, a typical rate based on
+a token-weighted median. Backend decode rates exclude model startup, prompt
+processing, retrieval, and tools.
 
 ## Conversations
 

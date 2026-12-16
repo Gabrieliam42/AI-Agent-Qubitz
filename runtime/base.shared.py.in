@@ -2499,12 +2499,16 @@ class AgentRunner:
             def prepare_generation(messages=None, tools=None):
                 from contextlib import nullcontext
                 from runtime.dynamic_context import initial_window, launch_window, limit
+                from runtime.reasoning_controls import short_creation_planning
 
                 launch = nullcontext()
                 if messages is not None and self._llm is None:
                     ceiling = limit(self.config, DEFAULT_NUM_CTX)
                     tokens = estimate_tokens(json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False))
-                    target = initial_window(ceiling, tokens, self.config.num_predict)
+                    route = getattr(getattr(self, "_route_decision", None), "selected_route", "")
+                    broker = getattr(self, "_tool_permission_broker", None)
+                    short_creation = short_creation_planning(broker, route, getattr(broker, "current_prompt", None) or prompt)
+                    target = initial_window(ceiling, tokens, self.config.num_predict, short_creation=short_creation)
                     launch = launch_window(self.config, target, ceiling)
                     self._emit(callback, "status", f"Dynamic context: requesting {target:,} tokens (limit {ceiling:,}); actual fit is checked after load.")
                 phase("Loading / checking model")

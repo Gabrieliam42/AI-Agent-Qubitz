@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+
+from .elapsed_clock import elapsed_clock
 
 _TIMING = ContextVar("qubitz_transport_timing", default=None)
 
@@ -22,7 +23,7 @@ def request_timings():
 def observed(event: str) -> None:
     events = _TIMING.get()
     if events is not None and event in {"request", "first_data", "prefill", "decode", "response", "error"}:
-        events.setdefault(event, time.perf_counter())
+        events.setdefault(event, elapsed_clock())
 
 
 def durations(events: dict) -> dict:
@@ -40,13 +41,13 @@ async def await_buffered_repair(operation, callback, *, interval: float = 15.0):
     if callback is None:
         return await operation
     task = asyncio.ensure_future(operation)
-    started = time.monotonic()
+    started = elapsed_clock()
     try:
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=interval)
             if not done:
                 with suppress(Exception):
-                    callback("status", f"Waiting for the bounded repair proposal ({time.monotonic() - started:.0f}s elapsed; no patch applied).")
+                    callback("status", f"Waiting for the bounded repair proposal ({elapsed_clock() - started:.0f}s elapsed; no patch applied).")
         return task.result()
     finally:
         if not task.done():

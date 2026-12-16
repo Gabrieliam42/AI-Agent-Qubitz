@@ -5,15 +5,16 @@ import hashlib
 import inspect
 import os
 import threading
-import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 
+from .elapsed_clock import elapsed_clock
+
 
 class WaitingStatus:
     """Emit elapsed wait time, without changing deadlines or claiming forward progress."""
-    def __init__(self, emit, stage: str, *, interval: float = 20, clock=time.monotonic):
+    def __init__(self, emit, stage: str, *, interval: float = 20, clock=elapsed_clock):
         self.emit, self.stage, self.interval, self.clock = emit, stage, interval, clock
         self.done = threading.Event()
         self.started_at = clock()
@@ -37,7 +38,7 @@ class WaitingStatus:
 
 
 class Progress:
-    def __init__(self, emit, clock=time.monotonic):
+    def __init__(self, emit, clock=elapsed_clock):
         self.emit = emit
         self.clock = clock
         self.started_at = clock()
@@ -125,7 +126,7 @@ def hub_download_status(download, description: str, size: int):
         def update(self, n=1):
             before = self.n
             result = super().update(n)
-            now = time.monotonic()
+            now = elapsed_clock()
             if (getattr(self, "unit", None) in {"B", "byte", "bytes"} and self.total == size
                     and before < self.n <= size and (now - self._reported_at >= 5 or self.n == size)):
                 self._reported_at = now
@@ -147,7 +148,7 @@ def checked_sha256(stream):
     if size < 64 * 1024 * 1024:
         return hashlib.file_digest(stream, "sha256").hexdigest()
     label = Path(stream.name).name
-    started = last_update = time.monotonic()
+    started = last_update = elapsed_clock()
     digest = hashlib.sha256()
     block = bytearray(1024 * 1024)
     view = memoryview(block)
@@ -161,9 +162,9 @@ def checked_sha256(stream):
     while used := stream.readinto(block):
         digest.update(view[:used])
         done += used
-        now = time.monotonic()
+        now = elapsed_clock()
         if now - last_update >= 5 and done < size:
             emit(f"Artifact checksum progress: {label}: {done / 1048576:.0f}/{size / 1048576:.0f} MiB.")
             last_update = now
-    emit(f"Checksum calculated for {label} in {time.monotonic() - started:.1f}s; checking pinned digest.")
+    emit(f"Checksum calculated for {label} in {elapsed_clock() - started:.1f}s; checking pinned digest.")
     return digest.hexdigest()

@@ -57,6 +57,11 @@ class Qwen4MTP:
 
         base.LlamaCppClient.detect = classmethod(detect)
 
+    @staticmethod
+    def _offline(config):
+        return (_qubitz_model_download_offline()
+                or str(getattr(config, "network_mode", "")).casefold() == "offline")
+
     def status(self, config):
         enabled = getattr(config, "mtp_enabled", False) is True
         cached = self.head is None
@@ -67,11 +72,14 @@ class Qwen4MTP:
                 cached = path.is_file() and path.stat().st_size == self.head.size
             except OSError:
                 cached = False
+        # An uncached separate head is acquired at the next owned launch, so the default can stay on online.
+        pending = bool(self.head and enabled and not cached and not self._offline(config))
         label = self.head_label if self.head else "embedded head"
         detail = (f"On automatically prepares the pinned {label} at the next backend startup."
                   if self.head else "On uses the embedded MTP head; no additional model download is needed.")
         return {"supported": True, "enabled": enabled, "available": True,
-                "default_available": cached, "speculation_kind": self.speculation_label.casefold(),
+                "default_available": cached, "default_pending": pending,
+                "speculation_kind": self.speculation_label.casefold(),
                 "default_enabled": self.default_enabled,
                 "mode": "native" if enabled else "off", "label": label if enabled else "default off", "detail": detail}
 
@@ -100,8 +108,7 @@ class Qwen4MTP:
 
         with self._lock:
             if not path.exists():
-                if (_qubitz_model_download_offline()
-                        or str(getattr(config, "network_mode", "")).casefold() == "offline"):
+                if self._offline(config):
                     raise RuntimeError(
                         f"{self.model_label} {self.speculation_label} requires {head.filename}, "
                         "but downloads are disabled offline."
