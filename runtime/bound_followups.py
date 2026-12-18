@@ -16,19 +16,41 @@ _RERUN = re.compile(
     r"`?(?P<path>[\w./\\-]+\.py)`?\s+command(?=\s*[.!?;]|\s*$)", re.IGNORECASE,
 )
 _RERUN_ONLY = re.compile(r"\s*(?:please\s+)?(?:run\s+it\s+again|rerun\s+(?:it|the\s+same\s+command))\s*[.!]?\s*", re.IGNORECASE)
-_ARTIFACT_NOUN = r"(?:file|script|document|page|notebook|report|artifact)"
+_FORMAT_SUFFIXES = {
+    "html": {".html", ".htm"}, "css": {".css"}, "javascript": {".js", ".mjs", ".cjs"},
+    "typescript": {".ts", ".tsx"}, "python": {".py", ".pyw"}, "json": {".json"},
+    "yaml": {".yaml", ".yml"}, "markdown": {".md", ".markdown"}, "csv": {".csv"},
+    "svg": {".svg"},
+}
+_FORMAT = "|".join(_FORMAT_SUFFIXES)
+_ARTIFACT_NOUN = rf"(?:file|script|document|page|notebook|report|artifact|config|{_FORMAT})"
+_ARTIFACT_QUALIFIERS = r"(?:(?!(?:and|or|the)\b)[\w][\w-]{0,31}\s+){0,4}"
+_ARTIFACT_DESCRIPTION = rf"{_ARTIFACT_QUALIFIERS}{_ARTIFACT_NOUN}"
+_ARTIFACT_AUTHOR = (
+    r"\s+(?:(?:that|which)\s+)?(?:you(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+"
+    r"(?:(?:just|previously|earlier|recently)\s+)?(?:created|generated|made|wrote|written|saved|edited|updated)"
+)
 _PRIOR_ARTIFACT = (
-    rf"(?:the\s+{_ARTIFACT_NOUN}\s+(?:(?:that|which)\s+)?(?:you(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+"
-    rf"(?:(?:just|previously|earlier|recently)\s+)?(?:created|generated|made|wrote|written|saved|edited|updated)"
+    rf"(?:the\s+{_ARTIFACT_DESCRIPTION}{_ARTIFACT_AUTHOR}"
     rf"|(?:this|that|the\s+(?:last|previous))\s+{_ARTIFACT_NOUN})"
 )
+_EDIT_VERB = r"make|edit|modify|change|set|update|patch|fix|repair|adjust|revise|extend|refactor|add|remove|replace"
 _EDIT_REFERENCE = re.compile(
     r"^(?:(?:and|also|now|please),? +)*(?:(?:can|could|would|will)\s+you\s+)?"
-    r"(?P<verb>make|edit|modify|change|set|update|patch|fix|repair|adjust|revise|extend|refactor|add|remove|replace)\s+"
+    rf"(?P<verb>{_EDIT_VERB})\s+"
     rf"(?:(?:it|its|{_PRIOR_ARTIFACT})\b|[^;!?\r\n]{{1,100}}\s+(?:in|of|to|on|from)\s+(?:it|{_PRIOR_ARTIFACT})\b)",
     re.IGNORECASE,
 )
 _ARTIFACT_MENTION = re.compile(rf"\b{_PRIOR_ARTIFACT}\b", re.IGNORECASE)
+_FRONTED_EDIT = re.compile(
+    rf"^(?:please\s+)?(?:in|on|for)\s+{_PRIOR_ARTIFACT}\s*,\s*(?:please\s+)?(?:{_EDIT_VERB})\b",
+    re.IGNORECASE,
+)
+_AUTHORED_FORMAT = re.compile(
+    rf"\bthe\s+{_ARTIFACT_QUALIFIERS}(?P<format>{_FORMAT})"
+    rf"(?:\s+{_ARTIFACT_NOUN})?{_ARTIFACT_AUTHOR}\b",
+    re.IGNORECASE,
+)
 _JSON_EDIT = re.compile(
     rf"\s*(?:in\s+qfile,\s*)?(?:please\s+)?(?:change|set|update)\s+(?:that\s+|the\s+)?(?P<field>{_FIELD})"
     rf"\s+to\s+(?P<value>true|false|null|-?\d+(?:\.\d+)?|\"[^\"\r\n]*\")"
@@ -50,6 +72,12 @@ def mentions_prior_artifact(prompt: str) -> bool:
     return bool(_ARTIFACT_MENTION.search(prompt.replace(chr(0x2019), "'")))
 
 
+def artifact_reference_matches(prompt: str, target: Path) -> bool:
+    """Do not edit a differently typed artifact just because it is the sole recent file."""
+    formats = _AUTHORED_FORMAT.finditer(prompt.replace(chr(0x2019), "'"))
+    return all(target.suffix.casefold() in _FORMAT_SUFFIXES[match["format"].casefold()] for match in formats)
+
+
 def artifact_edit_reference(prompt: str, semantic) -> bool:
     """Recognize a requested edit, not an instruction to act on any nearby pronoun."""
     text = prompt.strip().replace(chr(0x2019), "'")
@@ -57,10 +85,12 @@ def artifact_edit_reference(prompt: str, semantic) -> bool:
         return False
     directive = " ".join(text.partition("\n")[0].split())
     match = _EDIT_REFERENCE.match(directive)
-    if match is None or semantic.requested_actions - {"read", "edit", "verify"}:
+    if semantic.requested_actions - {"read", "edit", "verify"}:
         return False
     if semantic.speech_act == "request" and semantic.requests("edit"):
-        return True
+        return match is not None or bool(_FRONTED_EDIT.match(directive))
+    if match is None:
+        return False
     # A resultative "make it/its ..." is not necessarily recognized by the
     # general verb parser. Do not count a bare or hypothetical use of "make".
     directed = bool(re.search(r"\b(?:can|could|would|will) you make\b", match[0], re.IGNORECASE))

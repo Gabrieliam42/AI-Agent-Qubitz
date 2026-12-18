@@ -7,13 +7,36 @@ import json
 import re
 from collections.abc import Sequence
 from html.parser import HTMLParser
-from itertools import pairwise
+from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 
 class ConnectionUnavailable(RuntimeError):
     """All attempted connections failed before a request could be accepted."""
+
+
+class StagedAnchorError(ValueError):
+    """A proposal could not be resolved into disjoint edits within its excerpts."""
+
+    def __init__(self, message: str, anchors: Sequence[str]):
+        super().__init__(message)
+        self.anchors = tuple(anchors)
+
+
+class StagedPatchConflict(StagedAnchorError):
+    def __init__(self, conflicts: Sequence[dict]):
+        super().__init__("the staged patch ranges overlap", ())
+        self.conflicts = tuple(conflicts)
+
+
+class LocalModuleError(ValueError):
+    artifact_validation_stage = "local_dependency"
+
+    def __init__(self, specifier: str, reason: str) -> None:
+        self.dependency_key = specifier
+        super().__init__(f"Unadmitted workspace browser dependency {specifier[:240]!r}: {reason}")
 
 
 def traceback_repair_excerpt(content: str, target: Path, failure: str) -> tuple[tuple[int, int], str] | None:
@@ -175,7 +198,7 @@ def importmap_issues(content: str) -> list[str]:
     return issues
 
 
-def staged_repair_schema(content_length: int) -> dict:
+def staged_repair_schema(content_length: int, *, host_anchors: bool = False) -> dict:
     """Describe one bounded repair response; aggregate text limits are host-enforced."""
     if type(content_length) is not int or not 1 <= content_length <= 160000:
         raise ValueError("Invalid staged draft length")
@@ -188,6 +211,9 @@ def staged_repair_schema(content_length: int) -> dict:
         },
         "required": ["old_text", "new_text"],
     }
+    if host_anchors:
+        del item["properties"]["old_offset"]
+        item["properties"]["excerpt_id"] = {"type": "string", "pattern": "^excerpt-[1-8]$"}
     return {
         "type": "object", "additionalProperties": False,
         "properties": {"patches": {"type": "array", "minItems": 1, "maxItems": 8, "items": item}},
@@ -224,14 +250,17 @@ def _staged_script_regions(content: str) -> list[dict]:
                 "language": language, "script_type": (script_type or "classic")[:160],
                 "src": attrs.get("src", "")[:240] if attrs.get("src") else None,
                 "src_was_truncated": len(attrs.get("src") or "") > 240,
+                "tag_offset": self.source_offset(),
                 "start_offset": self.source_offset() + len(self.get_starttag_text()),
                 "end_offset": len(content),
+                "closed": False,
             }
             self.regions.append(self.active)
 
         def handle_endtag(self, tag):
             if tag == "script" and self.active is not None:
                 self.active["end_offset"] = max(self.active["start_offset"], self.source_offset())
+                self.active["closed"] = True
                 self.active = None
 
     parser = Parser()
@@ -239,20 +268,337 @@ def _staged_script_regions(content: str) -> list[dict]:
     return parser.regions
 
 
-def staged_repair_context(content: str, failure: Exception, suffix: str) -> dict:
+_MODULE_SPACE = re.compile(r"(?:\s+|//[^\n]*(?:\n|$)|/\*[\s\S]*?\*/)*")
+_HEADER_IMPORT = re.compile(
+    r"""import\b\s*(?:(?P<bindings>[\w$*,\s{}]+?)\bfrom\s*)?"""
+    r"""(?P<quote>['"])(?P<specifier>[^'"\\\r\n]+)(?P=quote)[ \t]*(?:;|(?=\r?\n)|\Z)"""
+)
+
+
+def _header_imports(script: str, closed: bool):
+    """Only recognize complete, leading static imports; defer other JavaScript to the browser."""
+    cursor = 0
+    while True:
+        cursor = _MODULE_SPACE.match(script, cursor).end()
+        match = _HEADER_IMPORT.match(script, cursor)
+        if not match or (not closed and match.end() == len(script) and not match[0].endswith(";")):
+            return
+        yield match
+        cursor = match.end()
+
+
+def check_local_module_header(content: str, target: str, files: dict, aliases: dict) -> None:
+    """Reject clear mismatches early, without fetching or opening an undeclared file."""
+    base = "https://workspace.invalid/" + quote(target, safe="/")
+
+    def resource(raw: str) -> str | None:
+        raw = raw.strip()
+        if not raw or "\\" in raw or any(ord(char) < 32 for char in raw):
+            return None
+        try:
+            parsed = urlsplit(urljoin(base, raw))
+        except ValueError:
+            return None
+        if (parsed.scheme, parsed.netloc) != ("https", "workspace.invalid") or parsed.query or parsed.fragment:
+            return None
+        return unquote(parsed.path).lstrip("/")
+
+    def admitted(raw: str, *, prefix: bool = False) -> bool:
+        path = resource(raw)
+        if path is None:
+            return False
+        if prefix:
+            return raw.endswith("/") and any(name.startswith(path) for name in files)
+        return path in files and Path(path).suffix.casefold() in {".js", ".mjs"}
+
+    exact = {}
+    has_scopes = False
+    for region in _staged_script_regions(content):
+        kind = region["script_type"]
+        if region["src"] and region["language"] == "JavaScript":
+            src = region["src"]
+            if region["src_was_truncated"] or not admitted(src):
+                raise LocalModuleError(src, "script source is not an admitted module")
+            continue
+        script = content[region["start_offset"]:region["end_offset"]]
+        if kind == "importmap" and region["closed"]:
+            try:
+                data = json.loads(script)
+            except ValueError:
+                continue  # The syntax validator reports malformed import maps.
+            if not isinstance(data, dict):
+                continue
+            scopes = data.get("scopes")
+            has_scopes |= bool(scopes)
+            maps = [data.get("imports"), *(scopes.values() if isinstance(scopes, dict) else ())]
+            for entries in maps:
+                if not isinstance(entries, dict):
+                    continue
+                for alias, raw in entries.items():
+                    if not isinstance(raw, str):
+                        continue  # Null and malformed mappings cannot grant access.
+                    prefix = alias.endswith("/")
+                    if not admitted(raw, prefix=prefix) or (
+                        alias in aliases and resource(raw) != aliases[alias]
+                    ):
+                        raise LocalModuleError(alias, f"mapping {raw[:160]!r} is not an admitted target for this module")
+                if entries is data.get("imports"):
+                    exact.update(entries)
+        elif kind == "module":
+            for match in _header_imports(script, region["closed"]):
+                name = match["specifier"]
+                if isinstance(exact.get(name), str):
+                    continue
+                if has_scopes:
+                    continue  # Chromium applies scope precedence and validates the actual requests.
+                prefix = max((alias for alias in exact if alias.endswith("/") and name.startswith(alias)),
+                             key=len, default="")
+                if prefix:
+                    raw = exact[prefix]
+                    resolved = raw + name[len(prefix):] if isinstance(raw, str) else ""
+                    if not admitted(resolved) or not (resource(resolved) or "").startswith(resource(raw) or ""):
+                        raise LocalModuleError(name, "import-map prefix resolves outside its admitted modules")
+                    continue
+                if name.startswith(("./", "../", "/", "http:", "https:")):
+                    if not admitted(name):
+                        raise LocalModuleError(name, "module path is not admitted")
+                else:
+                    reason = ("add its exact manifest mapping before the module script"
+                              if name in aliases else "no verified local module or mapping exists")
+                    raise LocalModuleError(name, reason)
+
+
+def check_inline_browser_syntax(content: str) -> None:
+    """Parse inline scripts without executing them or loading their imports."""
+    import os
+    import shutil
+    import subprocess
+    import time
+
+    node = shutil.which("node") or shutil.which("node.exe")
+    deadline = time.monotonic() + 5.0
+    for region in _staged_script_regions(content)[:16]:
+        if region["src"]:
+            continue
+        start = region["start_offset"]
+        script = content[start:region["end_offset"]]
+        if not script.strip():
+            continue
+        message = None
+        line = 1
+        if region["script_type"] == "importmap":
+            try:
+                document = json.loads(script)
+            except json.JSONDecodeError as exc:
+                message, line = exc.msg, exc.lineno
+            else:
+                if not isinstance(document, dict) or any(
+                    key in document and not isinstance(document[key], dict) for key in ("imports", "scopes")
+                ):
+                    message = "Import map must be a JSON object with object-valued imports and scopes"
+        elif node and region["language"] == "JavaScript" and time.monotonic() < deadline:
+            mode = "module" if region["script_type"] == "module" else "commonjs"
+            try:
+                parsed = subprocess.run(
+                    [node, "--check", "--input-type=" + mode], input=script, encoding="utf-8",
+                    capture_output=True, timeout=max(0.1, deadline - time.monotonic()),
+                    env={key: value for key, value in os.environ.items() if key not in {"NODE_OPTIONS", "NODE_PATH"}},
+                    check=False,
+                )
+            except (OSError, UnicodeError, subprocess.TimeoutExpired):
+                continue  # The browser probe remains the fallback when the parser is unavailable.
+            diagnostic = re.search(r"(?m)^SyntaxError: ([^\r\n]+)", parsed.stderr)
+            location = re.search(r"(?m)^\[stdin\]:(\d+)\s*$", parsed.stderr)
+            if parsed.returncode and diagnostic and location:
+                message, line = diagnostic[1], int(location[1])
+        if message:
+            failure = ValueError(f"{region['language']} syntax check failed: {message[:240]}")
+            failure.artifact_validation_stage = "syntax"
+            failure.html_browser_diagnostics = [{
+                "kind": "static_syntax", "name": "SyntaxError", "message": message[:240],
+                "url": "about:blank", "line": content.count("\n", 0, start) + line,
+                "location_kind": "inline_script",
+            }]
+            raise failure
+
+
+def new_repair_diagnostic(previous: Exception, current: Exception) -> bool:
+    """Only spend a second repair on a different, actionable precommit failure."""
+    def key(error):
+        stage = str(getattr(error, "artifact_validation_stage", ""))
+        detail = str(error).strip()
+        return stage, detail
+
+    if (getattr(previous, "dependency_key", None)
+            and getattr(previous, "dependency_key", None) == getattr(current, "dependency_key", None)):
+        return False
+    stage, detail = key(current)
+    if key(previous) == (stage, detail):
+        return False
+    return (isinstance(current, SyntaxError)
+            or stage in {"syntax", "module_resolution", "browser_load", "rendering", "local_dependency"}
+            or detail.startswith("HTML dependency is missing (HTTP "))
+
+
+def html_module_resolution(content: str, errors: Sequence[str], diagnostics: Sequence[dict],
+                           requested_scripts: Sequence[str] = ()) -> dict | None:
+    """Classify observed bare imports and derive only a mapping already supplied by the draft."""
+    pattern = r"Failed to resolve module specifier\s+['\"]((?:@[\w.-]+/)?[\w][\w./-]{0,127})['\"]"
+    matches = sorted({match[1] for message in errors for match in re.finditer(pattern, message, re.ASCII)})
+    if not matches:
+        return None
+    primary = next((item for item in diagnostics if re.search(pattern, str(item.get("message", "")), re.ASCII)), {})
+    origin = primary.get("url")
+    regions = _staged_script_regions(content)
+    modules = [region for region in regions if region["script_type"] == "module"]
+    maps = [region for region in regions if region["script_type"] == "importmap"]
+    evidence = {
+        "specifiers": matches, "importer_url": origin if isinstance(origin, str) and origin.startswith("https://") else None,
+        "requested_scripts": list(requested_scripts[:12]), "mapping": None, "insertion_offset": None,
+        "module_tag": None, "draft_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        "reason": "no_unique_pinned_namespace_import",
+    }
+    if not modules or len(matches) != 1:
+        return evidence
+    first = modules[0]
+    evidence["module_tag"] = content[first["tag_offset"]:first["start_offset"]][:400]
+    if maps:
+        evidence.update(reason="existing_import_map_not_rewritten",
+                        import_map=content[maps[0]["tag_offset"]:maps[0]["end_offset"]][:1200])
+        return evidence
+    name = matches[0]
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+        return evidence
+    version_pattern = rf"(?:^|/){re.escape(name)}@(\d+\.\d+\.\d+)(?:/|$)"
+    text = "\n".join(content[part["start_offset"]:part["end_offset"]] for part in modules if not part["src"])
+    versions = set(re.findall(version_pattern, text))
+    # Also account for pin conflicts on the external module tags and observed script URLs.
+    for url in [*(part["src"] for part in modules if part["src"]), *requested_scripts]:
+        versions.update(re.findall(version_pattern, url))
+    imports = re.findall(r"(?m)^[ \t]*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['\"](https://[^'\"\s<>]+)['\"]", text)
+    candidates = set()
+    for alias, url in imports:
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        if (alias.casefold() == name.casefold() and parsed.hostname and not parsed.username
+                and not (parsed.query or parsed.fragment) and re.search(version_pattern, parsed.path)):
+            candidates.add(url)
+    if len(candidates) == 1 and len(versions) == 1:
+        evidence.update(mapping={name: candidates.pop()}, insertion_offset=first["tag_offset"], reason="exact_pinned_import")
+    return evidence
+
+
+def repair_missing_import_map(content: str, evidence: dict) -> str:
+    """Stage one insertion without rewriting any existing import map or changing a dependency URL."""
+    if evidence.get("draft_sha256") != hashlib.sha256(content.encode("utf-8")).hexdigest():
+        raise ValueError("the staged module draft changed")
+    mapping = evidence.get("mapping")
+    offset = evidence.get("insertion_offset")
+    if not mapping or type(offset) is not int or not 0 <= offset < len(content):
+        raise ValueError("unresolved module has no unambiguous pinned mapping in this draft")
+    tag = '<script type="importmap">' + json.dumps({"imports": mapping}, ensure_ascii=True) + "</script>\n"
+    return content[:offset] + tag + content[offset:]
+
+
+def _inline_runtime_spans(content: str, source: dict, location: int, line_end: int) -> list[tuple[int, int]]:
+    """Prioritize the fault and nearby lexical clues to a loop receiver's producers."""
+    start, end = source["start_offset"], source["end_offset"]
+    spans = [(max(start, location - 550), min(end, location + 550))]
+    nearby = content[max(start, location - 550):min(end, line_end, location + 550)]
+    loops = list(re.finditer(
+        r"\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([A-Za-z_$][\w$]*)\s*\)",
+        content[max(start, location - 550):location],
+    ))
+    for loop in reversed(loops):
+        receiver, collection = map(re.escape, loop.groups())
+        if not re.search(rf"(?<![\w$]){receiver}\s*[.\[]", nearby):
+            continue
+        pattern = re.compile(
+            rf"(?<![\w$])(?:\b(?:const|let|var)\s+{collection}\s*=|"
+            rf"{collection}\s*\.\s*(?:push|unshift|splice)\s*\()"
+        )
+        for match in pattern.finditer(content, start, end):
+            spans.append((max(start, match.start() - 150), min(end, match.end() + 350)))
+            if len(spans) == 12:
+                break
+        break
+    return spans
+
+
+def _focused_repair_ranges(content: str, dependency: str, regions: list[dict],
+                           requested: Sequence[str], runtime_spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    spans = []
+
+    def include(start: int, end: int, padding: int) -> None:
+        spans.append((max(0, start - padding), min(len(content), end + padding)))
+
+    spans.extend(runtime_spans[:1])
+    for anchor in requested[:8]:
+        begin = content.find(anchor)
+        if begin >= 0 and content.find(anchor, begin + 1) < 0:
+            include(begin, begin + len(anchor), 220)
+    spans.extend(runtime_spans[1:])
+    if dependency:
+        names = set()
+        for region in regions:
+            if region["script_type"] == "module":
+                start = region["start_offset"]
+                for match in _header_imports(content[start:region["end_offset"]], region["closed"]):
+                    if match["specifier"] == dependency:
+                        names.update(re.findall(r"[a-zA-Z_$][\w$]*", match["bindings"] or ""))
+        for name in sorted(names - {"as"})[:8]:
+            for match in re.finditer(rf"\b(?:const|let|var)\s+([a-zA-Z_$][\w$]*)\s*=\s*new\s+{re.escape(name)}\s*\(",
+                                     content):
+                names.add(match[1])
+        for token in [dependency, *sorted(names - {"as"})[:8]]:
+            pattern = re.escape(token) if token == dependency else rf"(?<![\w$]){re.escape(token)}(?![\w$])"
+            for match in re.finditer(pattern, content):
+                include(match.start(), match.end(), 385)
+                if len(spans) >= 36:
+                    break
+            if len(spans) >= 36:
+                break
+
+    selected: list[tuple[int, int]] = []
+    for span in spans:
+        combined = []
+        for start, end in sorted([*selected, span]):
+            if combined and start <= combined[-1][1]:
+                combined[-1] = (combined[-1][0], max(end, combined[-1][1]))
+            else:
+                combined.append((start, end))
+        if len(combined) <= 8 and sum(end - start for start, end in combined) <= 12000:
+            selected = combined
+    return selected
+
+
+def staged_repair_context(content: str, failure: Exception, suffix: str, *,
+                          requested_anchors: Sequence[str] = ()) -> dict:
     """Keep bounded exact excerpts and supplied coordinates; never infer missing locations."""
     diagnostic = str(failure)[:500]
     browser = [item for item in getattr(failure, "html_browser_diagnostics", ())
                if isinstance(item, dict)][:4]
     syntax = [item for item in browser if item.get("name") == "SyntaxError"]
     primary = (syntax or browser or [{}])[0]
+    module_resolution = getattr(failure, "html_module_resolution", None)
     error_class = primary.get("name") or type(failure).__name__
     line = getattr(failure, "lineno", None) if isinstance(failure, SyntaxError) else primary.get("line")
     column = getattr(failure, "offset", None) if isinstance(failure, SyntaxError) else primary.get("column")
     url = primary.get("url", "")
-    lines = content.splitlines(keepends=True)
+    draft_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    receipt = getattr(failure, "verification_context", None)
+    exact_document = (
+        isinstance(receipt, dict) and receipt.get("network_policy") == "offline_exact_workspace"
+        and receipt.get("artifact_sha256") == draft_hash
+        and bool(url) and url == receipt.get("document_url")
+    )
+    lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", content) if exact_document else content.splitlines(keepends=True)
+    same_source = isinstance(failure, SyntaxError) or url == "about:blank" or exact_document
     anchor = -1
-    if (isinstance(failure, SyntaxError) or url == "about:blank") and type(line) is int and 1 <= line <= len(lines):
+    line_in_source = same_source and type(line) is int and 1 <= line <= len(lines)
+    if line_in_source:
         anchor = sum(len(text) for text in lines[:line - 1])
     if anchor < 0:
         for match in re.finditer(r"https?://[^\s\"'<>]+", diagnostic):
@@ -273,31 +619,49 @@ def staged_repair_context(content: str, failure: Exception, suffix: str) -> dict
     artifact_language = {".py": "Python", ".html": "HTML", ".htm": "HTML"}.get(suffix.casefold(), "text")
     regions = _staged_script_regions(content) if suffix.casefold() in {".html", ".htm"} else []
     source = None
-    if (isinstance(failure, SyntaxError) or url == "about:blank") and (
-            type(line) is int and 1 <= line <= len(lines)
-            and type(column) is int and 1 <= column <= len(lines[line - 1]) + 1
+    runtime_spans = []
+    if (line_in_source and type(column) is int and 1 <= column <= len(lines[line - 1]) + 1
             # Browser columns can count UTF-16 units, unlike Python string offsets.
             and (isinstance(failure, SyntaxError) or lines[line - 1].isascii())):
-        location = sum(len(text) for text in lines[:line - 1]) + column - 1
+        location = anchor + column - 1
         source = next((region for region in regions if not region["src"]
                        and region["start_offset"] <= location < region["end_offset"]), None)
+        if exact_document and source and source["language"] == "JavaScript" and not syntax:
+            runtime_spans = _inline_runtime_spans(content, source, location, anchor + len(lines[line - 1]))
+    dependency = str(getattr(failure, "dependency_key", "") or "")
+    focused = _focused_repair_ranges(content, dependency, regions, requested_anchors, runtime_spans)
+    if focused:
+        separator = "\n[omitted]\n"
+        excerpts = []
+        ranges = []
+        cursor = 0
+        for start, end in focused:
+            excerpts.append(content[start:end])
+            ranges.append({"draft_offset": start, "excerpt_offset": cursor, "length": end - start})
+            cursor += end - start + len(separator)
+        excerpt = separator.join(excerpts)
+        start = focused[0][0]
+    for index, region in enumerate(ranges, 1):
+        region["excerpt_id"] = f"excerpt-{index}"
     return {
         "diagnostic": diagnostic, "error_class": error_class,
-        "validation_phase": "syntax" if isinstance(failure, SyntaxError) or syntax else "runtime_or_artifact",
+        "validation_phase": ("syntax" if isinstance(failure, SyntaxError) or syntax else
+                             "local_dependency" if dependency else
+                             "module_resolution" if module_resolution else "runtime_or_artifact"),
         "artifact_language": artifact_language,
         "expected_language": source["language"] if source else artifact_language,
         "reported_location": {"url": url, "line": line, "column": column},
         "located_script": source,
         "script_regions": regions[:16], "script_regions_truncated": len(regions) > 16,
         "importmap_hints": importmap_issues(content) if suffix.casefold() in {".html", ".htm"} else [],
-        "browser_diagnostics": browser, "rejected_draft_excerpt": excerpt,
+        "browser_diagnostics": browser, "module_resolution": module_resolution, "rejected_draft_excerpt": excerpt,
         "excerpt_start": start, "excerpt_ranges": ranges,
-        "draft_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        "draft_sha256": draft_hash,
         "draft_was_truncated": sum(region["length"] for region in ranges) < len(content),
     }
 
 
-def repair_staged_text(content: str, patch: dict, context: dict) -> str:
+def repair_staged_text(content: str, patch: dict, context: dict, *, host_anchors: bool = False) -> str:
     """Apply original-snapshot edits in memory atomically; never write or grant authority."""
     if not isinstance(patch, dict):
         raise ValueError("the bounded patch has invalid fields")  # noqa: TRY004 - Public validation exception contract.
@@ -308,9 +672,23 @@ def repair_staged_text(content: str, patch: dict, context: dict) -> str:
         raise ValueError("the staged draft hash changed")
     intervals = []
     old_size = new_size = 0
-    for item in patches:
+    anchors = [item["old_text"] for item in patches if isinstance(item, dict)
+               and isinstance(item.get("old_text"), str) and 1 <= len(item["old_text"]) <= 4096]
+    excerpt = context["rejected_draft_excerpt"]
+
+    def shown(offset: int, old: str, ranges: Sequence[dict]) -> bool:
+        for region in ranges:
+            relative = offset - region["draft_offset"]
+            start = region["excerpt_offset"] + relative
+            if (0 <= relative and relative + len(old) <= region["length"]
+                    and excerpt[start:start + len(old)] == old):
+                return True
+        return False
+
+    for number, item in enumerate(patches, 1):
         if not isinstance(item, dict) or set(item) not in (
-                {"old_text", "new_text"}, {"old_text", "new_text", "old_offset"}):
+                {"old_text", "new_text"}, {"old_text", "new_text", "old_offset"},
+                {"old_text", "new_text", "excerpt_id"}):
             raise ValueError("the bounded patch has invalid fields")
         old, new = item["old_text"], item["new_text"]
         if (not isinstance(old, str) or not isinstance(new, str) or not old or not new
@@ -320,30 +698,46 @@ def repair_staged_text(content: str, patch: dict, context: dict) -> str:
         new_size += len(new)
         if old_size > 4096 or new_size > 4096:
             raise ValueError("the bounded patch set exceeds the aggregate text limit")
+        ranges = context["excerpt_ranges"]
+        if "excerpt_id" in item:
+            ranges = [region for region in ranges if region.get("excerpt_id") == item["excerpt_id"]]
+            if len(ranges) != 1:
+                raise StagedAnchorError("unknown staged repair excerpt; use a supplied excerpt ID", anchors)
+
         offset = item.get("old_offset")
-        if "old_offset" not in item:
+        if "old_offset" in item and type(offset) is not int:
+            raise ValueError("the staged patch offset must be an integer")
+        if (not host_anchors and type(offset) is int and offset >= 0 and content[offset:offset + len(old)] == old
+                and shown(offset, old, ranges)):
+            pass
+        elif "excerpt_id" in item:
+            region = ranges[0]
+            begin = region["draft_offset"]
+            end = begin + region["length"]
+            offset = content.find(old, begin, end)
+            if offset < 0 or not shown(offset, old, ranges):
+                raise StagedAnchorError("the staged patch occurrence is outside the diagnosed excerpt", anchors)
+            if content.find(old, offset + 1, end) >= 0:
+                raise StagedAnchorError("the patch target is not unique in the selected excerpt", anchors)
+        else:
             offset = content.find(old)
             if offset < 0:
-                raise ValueError("the patch target is absent from the staged file; use exact original text from the diagnosed excerpt")
+                raise StagedAnchorError("the patch target is absent from the staged file; quote exact original text", anchors)
             if content.find(old, offset + 1) >= 0:
-                raise ValueError("the patch target is not unique in the staged file; an exact old_offset is required")
-        if type(offset) is not int or offset < 0 or content[offset:offset + len(old)] != old:
-            raise ValueError("the staged patch offset does not match its exact original text")
-        excerpt = context["rejected_draft_excerpt"]
-        for region in context["excerpt_ranges"]:
-            relative = offset - region["draft_offset"]
-            start = region["excerpt_offset"] + relative
-            if (0 <= relative and relative + len(old) <= region["length"]
-                    and excerpt[start:start + len(old)] == old):
-                break
-        else:
-            raise ValueError("the staged patch occurrence is outside the diagnosed excerpt")
-        intervals.append((offset, offset + len(old), new))
+                raise StagedAnchorError("the patch target is not unique in the staged file; quote more context or name an excerpt", anchors)
+            if not shown(offset, old, ranges):
+                raise StagedAnchorError("the staged patch occurrence is outside the diagnosed excerpt", anchors)
+        intervals.append((offset, offset + len(old), number, new))
     intervals.sort()
-    if any(left[1] > right[0] for left, right in pairwise(intervals)):
-        raise ValueError("the staged patch ranges overlap")
+    conflicts = [
+        {"edits": sorted((left[2], right[2])),
+         "shared_old_text_excerpt": content[right[0]:min(left[1], right[1], right[0] + 80)]}
+        for left, right in combinations(intervals, 2) if left[1] > right[0]
+    ]
+    if conflicts:
+        raise StagedPatchConflict(conflicts)
     result = content
-    for start, end, new in reversed(intervals):
+    for start, end, _, new in reversed(intervals):
         result = result[:start] + new + result[end:]
     if len(result) > 160000:
         raise ValueError("the repaired file exceeds the staging capacity")

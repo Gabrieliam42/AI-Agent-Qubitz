@@ -7604,7 +7604,7 @@ def _patch_streaming_chat(base: Any) -> None:
         broker = context.get() if context is not None else None
         focus = getattr(broker, "_qubitz_focused_repair", None)
         if focus is not None and kwargs.get("tools"):
-            from runtime.focused_repairs import committed
+            from runtime.focused_repairs import check_html_candidate, committed
 
             def partial(reason):
                 broker.no_progress_recovery_exhausted = True
@@ -7632,6 +7632,24 @@ def _patch_streaming_chat(base: Any) -> None:
             choice = {"type": "function", "function": {"name": focus.tool}}
             saved_choice = getattr(stream_state, "forced_tool_choice", None)
             emit = getattr(broker, "callback", None)
+
+            def validate(response, *, retry=False, diagnostic=""):
+                if not focus.current(broker):
+                    raise ValueError("The verified snapshot changed before patch validation")
+                candidates = focus.candidates(
+                    response, lambda item: broker._resolved_argument_path(item, "path"),
+                    retry=retry, diagnostic=diagnostic,
+                )
+                semantic = broker.task_intent.semantic
+                if not ({"execute", "tool_use"} & semantic.prohibited_actions
+                        or any(action in {"execute", "tool_use"} for action, _ in semantic.scoped_prohibitions)):
+                    for target, _, content in focus.files:
+                        if target.suffix.casefold() in {".html", ".htm"}:
+                            check_html_candidate(broker.workspace, target, content, candidates[target],
+                                                 validate=_validate_html_artifact)
+                if not focus.current(broker):
+                    raise ValueError("The verified snapshot changed during patch validation")
+
             try:
                 if callable(emit):
                     emit("status", "Focused repair request bytes: "
@@ -7641,9 +7659,14 @@ def _patch_streaming_chat(base: Any) -> None:
                          f"tool schema={len(json.dumps(patch_tools, ensure_ascii=False).encode('utf-8'))}.")
                 stream_state.forced_tool_choice = choice
                 response = _chat_with_transport_retry(self, **request)
+                diagnostic = ""
                 if (response.get("message") or {}).get("tool_calls"):
-                    return response
-                retry = focus.messages(retry=True)
+                    try:
+                        validate(response)
+                        return response
+                    except (OSError, ValueError, TypeError) as error:
+                        diagnostic = str(error)[:600] or "The proposed patch failed validation."
+                retry = focus.messages(retry=True, diagnostic=diagnostic)
                 if (response.get("finish_reason") not in {"length", "max_tokens", "stop"}
                         or retry is None or not focus.current(broker)
                         or not broker.action_progress.reserve_recovery("native")):
@@ -7655,8 +7678,13 @@ def _patch_streaming_chat(base: Any) -> None:
                          f"sent message text={sum(len(item['content'].encode('utf-8')) for item in retry)} bytes.")
                 response = _chat_with_transport_retry(self, **{**request, "messages": retry})
                 if (response.get("message") or {}).get("tool_calls"):
-                    return response
-                return partial("No edit applied: the bounded retry did not produce a complete native patch.")
+                    try:
+                        validate(response, retry=True, diagnostic=diagnostic)
+                        return response
+                    except (OSError, ValueError, TypeError) as error:
+                        return partial(f"No edit applied: the corrected proposal was rejected before dispatch: {str(error)[:400]}")
+                return partial("No edit applied: the bounded retry did not produce a complete native patch."
+                               + (f" Earlier proposal: {diagnostic}" if diagnostic else ""))
             finally:
                 stream_state.forced_tool_choice = saved_choice
         if (
@@ -19471,51 +19499,114 @@ def _actionable_committed_pytest_failure(
 # <QUBITZ_SHARED_SYMBOL:wrapper:90191c298d6f8d1d> module/FunctionDef:_check_graphical_html_visibility:0
 def _check_graphical_html_visibility(
     content: str, *, allow_existing_interaction_errors: bool = False,
+    local: dict | None = None, local_receipt: dict | None = None,
 ) -> dict[str, str]:
     """Detect an observably blank canvas without equating pixels with semantic correctness."""
     source = r'''
 import io
 import json
+import re
+import secrets
 import sys
 from urllib.parse import urlsplit
 
 payload = json.load(sys.stdin)
+browser_version = None
 try:
     from PIL import Image
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error as PlaywrightError, sync_playwright
 except ImportError as exc:
     print(json.dumps({"status": "unavailable", "reason": str(exc)[:200]}))
     sys.exit(0)
 
+
+def inline_draw_location(session, frames, content, offsets):
+    for frame in frames[1:12]:
+        if frame.get("url") not in {"", "about:blank"}:
+            continue
+        script_id = frame["scriptId"]
+        if script_id not in offsets:
+            try:
+                source = session.send("Debugger.getScriptSource", {"scriptId": script_id}).get("scriptSource")
+            except PlaywrightError:
+                source = None
+            blocks = [block for block in re.finditer(r"<script\b[^>]*>(.*?)</script\s*>", content, re.I | re.S)
+                      if source and block[1] == source]
+            offsets[script_id] = blocks[0].start(1) if len(blocks) == 1 else None
+        start = offsets[script_id]
+        if start is not None:
+            line = frame["lineNumber"]
+            prefix = content[content.rfind("\n", 0, start) + 1:start] if line == 0 else ""
+            column = frame["columnNumber"] + len(prefix.encode("utf-16-le")) // 2
+            return content.count("\n", 0, start) + line + 1, column + 1
+    return None, None
+
+
 try:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, args=["--use-gl=angle", "--use-angle=swiftshader"])
-        context = browser.new_context(service_workers="block")
+        browser_version = browser.version
+        context = browser.new_context(accept_downloads=False, service_workers="block")
         page = context.new_page()
         interaction_errors = []
         page.on("pageerror", lambda error: interaction_errors.append(str(error)))
         page.on("console", lambda message: interaction_errors.append(message.text) if message.type == "error" else None)
+        stack_nonce = secrets.token_hex(16)
+        traces = {}
+        debug_session = None
+
+        def capture_stack(event):
+            args = event.get("args", [])
+            if len(args) == 2 and args[0].get("value") == stack_nonce:
+                index = args[1].get("value")
+                if type(index) is int and 0 <= index < 3:
+                    traces.setdefault(index, event.get("stackTrace", {}).get("callFrames", []))
+
+        try:
+            debug_session = context.new_cdp_session(page)
+            debug_session.on("Runtime.consoleAPICalled", capture_stack)
+            debug_session.send("Runtime.enable")
+            debug_session.send("Debugger.enable")
+        except PlaywrightError:
+            debug_session = None
 
         # A nonblank canvas can still hide objects whose transforms contain NaN.
-        page.evaluate("""() => {
+        instrumentation = """nonce => {
             window.__qubitzInvalidDrawCalls = [];
-            for (const type of [WebGLRenderingContext, WebGL2RenderingContext]) {
+            const trace = console.debug.bind(console);
+            for (const type of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
                 if (typeof type === "undefined") continue;
                 for (const name of ["uniformMatrix2fv", "uniformMatrix3fv", "uniformMatrix4fv",
                                     "uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv"]) {
                     const original = type.prototype[name];
                     if (typeof original !== "function") continue;
                     type.prototype[name] = function(...args) {
-                        if (window.__qubitzInvalidDrawCalls.length < 3 && args.some(value =>
-                            typeof value === "number" ? !Number.isFinite(value) :
-                            ArrayBuffer.isView(value) && Array.from(value).some(item => !Number.isFinite(item)))) {
-                            window.__qubitzInvalidDrawCalls.push(name);
+                        if (window.__qubitzInvalidDrawCalls.length < 3) {
+                            for (let argument = 0; argument < args.length; argument++) {
+                                const value = args[argument];
+                                const sequence = ArrayBuffer.isView(value) || Array.isArray(value);
+                                const element = sequence && typeof value.findIndex === "function"
+                                    ? value.findIndex(item => typeof item === "number" && !Number.isFinite(item))
+                                    : -1;
+                                if (element < 0 && !(typeof value === "number" && !Number.isFinite(value))) continue;
+                                const invalid = element < 0 ? value : value[element];
+                                window.__qubitzInvalidDrawCalls.push({
+                                    api: name, argument, element: element < 0 ? null : element,
+                                    value: String(invalid), stack: String(new Error().stack || "").slice(0, 2000)
+                                });
+                                trace(nonce, window.__qubitzInvalidDrawCalls.length - 1);
+                                break;
+                            }
                         }
                         return original.apply(this, args);
                     };
                 }
             }
-        }""")
+        }"""
+        if payload.get("local"):
+            context.add_init_script("(" + instrumentation + ")(" + json.dumps(stack_nonce) + ")")
+        else:
+            page.evaluate(instrumentation, stack_nonce)
 
         def allow_request(route):
             parsed = urlsplit(route.request.url)
@@ -19524,14 +19615,18 @@ try:
             else:
                 route.abort()
 
-        context.route("**/*", allow_request)
-        page.set_content(payload["content"], wait_until="domcontentloaded", timeout=8000)
+        if payload.get("local"):
+            open_probe_page(context, page, payload, allow_request, interaction_errors)
+        else:
+            context.route("**/*", allow_request)
+            page.set_content(payload["content"], wait_until="domcontentloaded", timeout=8000)
         page.wait_for_timeout(1500)
         invalid_draw_calls_before = page.evaluate("window.__qubitzInvalidDrawCalls || []")
         seen_canvas = False
         nonblank = False
         interaction_box = None
-        for canvas in page.locator("canvas").all()[:4]:
+        # A screenshot failure must not downgrade an already observed invalid draw.
+        for canvas in ([] if invalid_draw_calls_before else page.locator("canvas").all()[:4]):
             box = canvas.bounding_box()
             if not canvas.is_visible() or box is None or box["width"] < 64 or box["height"] < 64:
                 continue
@@ -19547,37 +19642,75 @@ try:
                              interaction_box["y"] + interaction_box["height"] / 2)
             page.wait_for_timeout(150)
         invalid_draw_calls_after = page.evaluate("window.__qubitzInvalidDrawCalls || []")
+        calls = invalid_draw_calls_before or invalid_draw_calls_after
+        offsets = {}
+        locations = [inline_draw_location(debug_session, traces.get(i, []), payload["content"], offsets)
+                     if debug_session else (None, None) for i in range(len(calls[:3]))]
         context.close()
         browser.close()
+    diagnostics = []
+    for call, (line, column) in zip(calls[:3], locations):
+        # A caller in the HTML is useful context, not proof of where the value originated.
+        diagnostics.append({
+            "kind": "non_finite_draw_argument", "name": "NonFiniteDrawArgument",
+            "api": call["api"], "argument": call["argument"], "element": call["element"],
+            "value": call["value"], "stack": call["stack"],
+            "location_kind": "inline_draw_caller" if line is not None else "unknown",
+            "url": "about:blank" if line is not None else "", "line": line, "column": column,
+        })
     if invalid_draw_calls_before:
         result = {"status": "failed", "reason": "non-finite numeric values reached graphical draw calls: "
-                  + ", ".join(invalid_draw_calls_before)}
+                  + ", ".join(item["api"] for item in diagnostics), "diagnostics": diagnostics}
     elif seen_canvas and not nonblank:
         result = {"status": "blank", "reason": "visible canvas had uniform pixels"}
     elif interaction_errors or invalid_draw_calls_after:
         reason = "; ".join(interaction_errors[:3]) if interaction_errors else (
             "non-finite numeric values followed graphical interaction: "
-            + ", ".join(invalid_draw_calls_after)
+            + ", ".join(item["api"] for item in diagnostics)
         )
-        result = {"status": "interaction_failed", "reason": reason[:200]}
+        result = {"status": "interaction_failed", "reason": reason[:200], "diagnostics": diagnostics}
     elif nonblank:
         result = {"status": "nonblank"}
     else:
         result = {"status": "unavailable", "reason": "no visible canvas large enough for a preview"}
 except Exception as exc:
     result = {"status": "unavailable", "reason": str(exc)[:200]}
+result["browser_version"] = browser_version
 print(json.dumps(result))
 '''
+    from runtime.browser_evidence import verification_context
+
+    online = _network_mode_is_online()
+    cdn_hosts = ["cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "esm.sh",
+                 "cdn.skypack.dev", "ajax.googleapis.com", "code.jquery.com"]
+
+    def failure(message: str) -> ValueError:
+        error = ValueError(message)
+        error.html_browser_diagnostics = result.get("diagnostics", [])
+        error.artifact_validation_stage = "rendering"
+        error.verification_context = dict(local_receipt) if local_receipt else verification_context(
+            content, origin="about:blank",
+            network_policy="bounded_online_cdn" if online else "offline_no_external_resources",
+            online_hosts=cdn_hosts if online else (),
+        )
+        error.verification_context["browser_version"] = result.get("browser_version")
+        return error
+
     try:
+        from runtime import browser_evidence
+
+        if local is not None:
+            source = (
+                f"import sys; sys.path.insert(0, {str(Path(browser_evidence.__file__).resolve().parents[1])!r})\n"
+                "from runtime.browser_evidence import open_probe_page\n" + source
+            )
         probe = subprocess.run(
             [sys.executable, "-c", source],
             input=json.dumps({
                 "content": content,
-                "online": _network_mode_is_online(),
-                "cdn_hosts": [
-                    "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "esm.sh",
-                    "cdn.skypack.dev", "ajax.googleapis.com", "code.jquery.com",
-                ],
+                "online": online,
+                "cdn_hosts": cdn_hosts,
+                "local": local,
             }),
             capture_output=True, text=True, timeout=20, check=False,
         )
@@ -19588,16 +19721,16 @@ print(json.dumps(result))
     if status == "interaction_failed":
         reason = str(result.get("reason") or "unknown interaction error")[:200]
         if not allow_existing_interaction_errors:
-            raise ValueError(f"Graphical HTML interaction check failed: {reason}; repair the artifact before creation.")
+            raise failure(f"Graphical HTML interaction check failed: {reason}; repair the artifact before creation.")
         return {"visual_preview": "nonblank", "visual_preview_reason": "",
                 "interaction_status": "failed", "interaction_reason": reason}
     if status == "failed":
-        raise ValueError(
+        raise failure(
             f"Graphical HTML runtime check failed: {str(result.get('reason') or 'invalid draw call')[:200]}; "
             "repair the artifact before creation."
         )
     if status == "blank":
-        raise ValueError("Graphical HTML preview found a blank visible canvas; repair the rendering before creation.")
+        raise failure("Graphical HTML preview found a blank visible canvas; repair the rendering before creation.")
     if status != "nonblank":
         status = "unavailable"
     return {"visual_preview": status, "visual_preview_reason": str(result.get("reason") or "")[:200]}
@@ -23315,7 +23448,7 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
             from runtime.overwrite_confirmation import PendingOverwrite, looks_like_overwrite_reply, overwrite_reply
             from runtime import browser_handoff, project_workflows
             from runtime.bound_followups import (
-                artifact_edit_reference, inspected_artifacts, prior_artifact_target, prior_field_path,
+                artifact_edit_reference, artifact_reference_matches, inspected_artifacts, prior_artifact_target, prior_field_path,
                 prior_inspected_target, read_binding, standalone_python_rerun,
             )
             from runtime.retrieval import PendingProjectGoal, RetrievalLimit, project_overview, requests_project_workflow
@@ -23422,7 +23555,8 @@ def _project_launch_windows_argument(base: Any, value: str) -> str:
                     inspected_target = artifact_target is not None
                 else:
                     artifact_target = prior_artifact_target(self.workspace, previous_task)
-                if artifact_target is None or artifact_target.suffix.casefold() not in base.TEXT_SUFFIXES:
+                if (artifact_target is None or artifact_target.suffix.casefold() not in base.TEXT_SUFFIXES
+                        or not artifact_reference_matches(observed_prompt, artifact_target)):
                     return early_answer("Which workspace file should I edit? Name its path; no files were changed.")
                 relative = artifact_target.relative_to(self.workspace.resolve()).as_posix()
                 if any(character in relative for character in "`\r\n"):
@@ -33116,6 +33250,7 @@ class SandboxRecord:
 # <QUBITZ_SHARED_SYMBOL:wrapper:df04ee6a4c835eb5> module/FunctionDef:_validate_html_artifact:0
 def _validate_html_artifact(
     content: str, *, allow_existing_interaction_errors: bool = False,
+    workspace: Path | None = None, target: Path | None = None, graph: Any = None,
 ) -> dict[str, Any]:
     """Check scripted HTML without opening a workspace file or trusting generated code."""
     from runtime.artifact_contracts import html_envelope_issues
@@ -33123,30 +33258,59 @@ def _validate_html_artifact(
     envelope_issues = html_envelope_issues(content)
     if envelope_issues:
         raise ValueError("; ".join(envelope_issues))
-    validation = _check_html_dependencies(content)
+    from runtime import browser_evidence
+    from runtime.recovery_protocol import check_inline_browser_syntax, check_local_module_header, html_module_resolution
+
+    if graph is None and workspace is not None and target is not None and target.is_relative_to(Path(workspace).resolve()):
+        graph = browser_evidence.workspace_graph(Path(workspace))
+    local = None
+    if graph is not None or workspace is not None:
+        check_inline_browser_syntax(content)
+    if graph is not None:
+        check_local_module_header(content, graph.target_name(target), graph.files, graph.imports)
+        local = graph.probe(target)
+        validation = {"scope": "exact_workspace_browser_dependencies"}
+    else:
+        validation = _check_html_dependencies(content)
     if re.search(r"<script\b", content, re.IGNORECASE) is None:
         return {**validation, "browser_load": "not_applicable", "visual_preview": "not_applicable"}
-    from runtime.browser_evidence import verification_context
-
-    online = _network_mode_is_online()
+    online = local is None and _network_mode_is_online()
     cdn_hosts = ["cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "esm.sh",
                  "cdn.skypack.dev", "ajax.googleapis.com", "code.jquery.com"]
-    context_receipt = verification_context(content, origin="about:blank",
-        network_policy="bounded_online_cdn" if online else "offline_no_external_resources",
+    context_receipt = browser_evidence.verification_context(
+        content, origin=browser_evidence.WORKSPACE_ORIGIN if local else "about:blank",
+        network_policy=("offline_exact_workspace" if local else
+                        "bounded_online_cdn" if online else "offline_no_external_resources"),
+        admitted=({browser_evidence.WORKSPACE_ORIGIN + "/" + name: item for name, item in graph.files.items()}
+                  if local else None),
         online_hosts=cdn_hosts if online else ())
+    if local is not None:
+        context_receipt["document_url"] = local["document"]
     try:
+        source = _HTML_BROWSER_PROBE_SOURCE
+        if local is not None:
+            source = (
+                f"import sys; sys.path.insert(0, {str(Path(browser_evidence.__file__).resolve().parents[1])!r})\n"
+                "from runtime.browser_evidence import open_probe_page\n" + source
+            )
         probe = subprocess.run(
-            [sys.executable, "-c", _HTML_BROWSER_PROBE_SOURCE],
+            [sys.executable, "-c", source],
             input=json.dumps({
                 "content": content,
                 "online": online,
                 "cdn_hosts": cdn_hosts,
+                "local": local,
             }),
             capture_output=True, text=True, timeout=18, check=False,
         )
         result = json.loads(probe.stdout.strip().splitlines()[-1]) if probe.stdout.strip() else {}
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as exc:
         result = {"status": "unavailable", "reason": type(exc).__name__}
+    context_receipt["browser_version"] = result.get("browser_version")
+    if local is not None:
+        context_receipt["served_workspace_resources"] = [
+            url for url in result.get("requested_scripts", ()) if url in local["files"]
+        ]
     status = str(result.get("status") or "unavailable")
     if status == "failed":
         errors = result.get("errors")
@@ -33173,7 +33337,7 @@ def _validate_html_artifact(
             relative_url = re.search(r"Failed to parse URL from\s+(\.{1,2}/[^\s]+)", message)
             return relative_url is not None and relative_url.group(1) in content
 
-        if isinstance(errors, list) and errors and all(missing_page_origin(item) for item in errors):
+        if local is None and isinstance(errors, list) and errors and all(missing_page_origin(item) for item in errors):
             # about:blank cannot resolve local dependencies; this is not an artifact verdict.
             status = "unavailable"
             result["reason"] = "relative_dependencies_require_workspace_origin"
@@ -33186,17 +33350,35 @@ def _validate_html_artifact(
             failure.html_browser_diagnostics = [
                 item for item in result.get("diagnostics", []) if isinstance(item, dict)
             ] if isinstance(result.get("diagnostics"), list) else []
+            failure.html_module_resolution = html_module_resolution(
+                content, [str(item) for item in errors] if isinstance(errors, list) else [],
+                failure.html_browser_diagnostics, result.get("requested_scripts", []),
+            )
+            failure.artifact_validation_stage = (
+                "local_dependency" if local and result.get("blocked_requests") else
+                "module_resolution" if failure.html_module_resolution else "browser_load"
+            )
+            if local and failure.html_module_resolution:
+                unresolved = failure.html_module_resolution["specifiers"]
+                if len(unresolved) == 1:
+                    failure.dependency_key = unresolved[0]
             raise failure
     if status not in {"passed", "unavailable"}:
         status = "unavailable"
+    if local and status != "passed":
+        failure = ValueError("The exact workspace module graph could not be verified; no file was changed.")
+        failure.artifact_validation_stage = "browser_evidence_unavailable"
+        failure.verification_context = context_receipt
+        raise failure
     preview = {"visual_preview": "not_applicable", "visual_preview_reason": ""}
     canvas_count = result.get("canvas_count")
     has_canvas = canvas_count > 0 if type(canvas_count) is int else bool(re.search(
         r"<canvas\b|createElement\s*\(\s*['\"]canvas['\"]", content, re.IGNORECASE,
     ))
     if status == "passed" and has_canvas:
+        options = {"local": local, "local_receipt": context_receipt} if local else {}
         preview = _check_graphical_html_visibility(
-            content, allow_existing_interaction_errors=allow_existing_interaction_errors,
+            content, allow_existing_interaction_errors=allow_existing_interaction_errors, **options,
         )
     return {
         **validation, "browser_load": status,
@@ -37011,7 +37193,9 @@ payload = json.load(sys.stdin)
 errors = []
 diagnostics = []
 blocked = []
+scripts = []
 canvas_count = None
+browser_version = None
 
 
 def record_page_error(error):
@@ -37052,6 +37236,7 @@ except ImportError:
 try:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, args=["--use-gl=angle", "--use-angle=swiftshader"])
+        browser_version = getattr(browser, "version", None)
         context = browser.new_context(accept_downloads=False, service_workers="block")
         page = context.new_page()
         page.on("pageerror", record_page_error)
@@ -37060,18 +37245,27 @@ try:
         def allow_request(route):
             parsed = urlsplit(route.request.url)
             if payload["online"] and parsed.scheme == "https" and parsed.hostname in payload["cdn_hosts"]:
+                if getattr(route.request, "resource_type", None) == "script" and len(scripts) < 12:
+                    url = route.request.url[:500]
+                    if url not in scripts:
+                        scripts.append(url)
                 route.continue_()
             else:
                 blocked.append(route.request.url[:200])
                 route.abort()
 
-        context.route("**/*", allow_request)
-        page.set_content(payload["content"], wait_until="domcontentloaded", timeout=8000)
+        if payload.get("local"):
+            open_probe_page(context, page, payload, allow_request, blocked, scripts)
+        else:
+            context.route("**/*", allow_request)
+            page.set_content(payload["content"], wait_until="domcontentloaded", timeout=8000)
         page.wait_for_timeout(1200)
         canvas_count = page.locator("canvas").count()
         context.close()
         browser.close()
-    if blocked:
+    if blocked and payload.get("local"):
+        result = {"status": "failed", "errors": ["Unadmitted workspace browser dependency: " + blocked[0], *errors]}
+    elif blocked:
         result = {"status": "unavailable", "reason": "page requested resources outside the bounded CDN check"}
     elif errors:
         result = {"status": "failed", "errors": list(dict.fromkeys(errors))[:3]}
@@ -37086,7 +37280,9 @@ if syntax_errors:
 result.update({
     "diagnostics": sorted(diagnostics, key=lambda item: item["name"] != "SyntaxError")[:12],
     "blocked_requests": blocked[:12],
+    "requested_scripts": scripts,
     "canvas_count": canvas_count,
+    "browser_version": browser_version,
 })
 if result["status"] == "unavailable" and errors:
     result["errors"] = list(dict.fromkeys(errors))[:6]
