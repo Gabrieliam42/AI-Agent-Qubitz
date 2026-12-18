@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-_MAX_SOURCE = 12_000
+_MAX_SOURCE = 256 * 1024
+_FULL_SOURCE = 18_000
 _MAX_RETRY_SOURCE = 6_000
-_MAX_REQUEST = 14_500
+_MAX_REQUEST = 22_000
 _PATCH = "apply_text_patch"
 _PATCH_SET = "apply_text_patches"
 _POLICY = (
@@ -23,6 +25,45 @@ _WIDER_SCOPE = re.compile(
     r"\b(?:across|throughout|architecture|all (?:files|modules)|entire (?:project|repo|repository)|"
     r"dependencies|dependency|imports|callers|rename|move|delete|install)\b", re.IGNORECASE,
 )
+_WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]{2,}")
+_COMMON = {"the", "and", "that", "this", "from", "with", "have", "just", "file", "change", "make", "edit",
+           "update", "set", "keep", "initial"}
+
+
+def _windows(content: str, query: str, *, expanded: bool) -> tuple[str, ...]:
+    """Rank nearby source by requested terms, then include nearby references to declarations."""
+    terms = {word.lower() for word in _WORD.findall(query)} - _COMMON
+    lines = content.splitlines(keepends=True)
+    if not lines:
+        return ()
+    words = [{word.lower() for word in _WORD.findall(line)} for line in lines]
+    weights = {term: 1 / max(1, sum(term in row for row in words)) for term in sorted(terms)[:80]}
+    scores = [sum(weight for term, weight in weights.items() if term in row) for row in words]
+    primary = sorted(range(len(lines)), key=lambda index: (-scores[index], index))
+    radius = 16 if expanded else 8
+    spans = []
+    budget = 12_000 if expanded else 6_000
+    linked = set()
+    for index in primary[:8]:
+        if not scores[index]:
+            break
+        neighborhood = "".join(lines[max(0, index - 2):index + 3])
+        linked.update(re.findall(r"\b(?:function|def|class|const|let|var)\s+(\w{3,})", neighborhood))
+    linked_words = {name.lower() for name in linked}
+    references = [index for index, row in enumerate(words) if row & linked_words]
+    ranked = [*primary[:2], *references[:6], *primary[2:16]] if scores[primary[0]] else [0, len(lines) - 1]
+    for index in ranked:
+        if any(start <= index < end for start, end in spans):
+            continue
+        start, end = max(0, index - radius), min(len(lines), index + radius + 1)
+        if any(start < high and end > low for low, high in spans):
+            continue
+        chunk = "".join(lines[start:end])
+        size = len(chunk.encode("utf-8"))
+        if size <= budget:
+            spans.append((start, end))
+            budget -= size
+    return tuple("".join(lines[start:end]) for start, end in sorted(spans))
 
 
 @dataclass(frozen=True)
@@ -49,29 +90,91 @@ class RepairSnapshot:
     def source_bytes(self) -> int:
         return sum(len(content.encode("utf-8")) for _, _, content in self.files)
 
-    def messages(self, *, retry: bool = False) -> list[dict[str, str]] | None:
-        # A retry is limited to already-inspected small files. Never omit undocumented code
-        # and represent the resulting input as a complete snapshot.
-        if retry and self.source_bytes > _MAX_RETRY_SOURCE:
+    def excerpts(self, *, retry=False, diagnostic="") -> dict[Path, tuple[str, ...]]:
+        return {
+            path: (content,) if self.source_bytes <= _FULL_SOURCE else
+            _windows(content, self.request + " " + diagnostic, expanded=retry)
+            for path, _, content in self.files
+        }
+
+    def messages(self, *, retry: bool = False, diagnostic: str = "") -> list[dict[str, str]] | None:
+        if retry and not diagnostic and _MAX_RETRY_SOURCE < self.source_bytes <= _FULL_SOURCE:
             return None
         advice = (
             "The previous pass produced no complete native patch call and made no edit. "
             "If the repair is clear, issue the patch now; do not restate the plan."
             if retry else "If the repair is clear from this snapshot, issue the patch without another read."
         )
+        if diagnostic:
+            advice += "\nThe host rejected the previous proposal before dispatch. Diagnostic data: " + repr(diagnostic[:600])
         snapshots = []
-        for path, digest, content in self.files:
-            fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", content)), default=0))
-            snapshots.append(f"Target (absolute path): {path}\nSnapshot SHA256: {digest}\nSnapshot:\n{fence}\n{content}\n{fence}")
+        excerpts = self.excerpts(retry=retry, diagnostic=diagnostic)
+        for path, digest, _ in self.files:
+            if not excerpts[path]:
+                return None
+            parts = [f"Target (absolute path): {path}\nSnapshot SHA256: {digest}"]
+            for number, content in enumerate(excerpts[path], 1):
+                fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", content)), default=0))
+                label = "Snapshot" if self.source_bytes <= _FULL_SOURCE else f"Exact excerpt {number} (rest omitted)"
+                parts.append(f"{label}:\n{fence}\n{content}\n{fence}")
+            snapshots.append("\n".join(parts))
         task = (f"Current user request: {self.request}\nPrior user request to preserve: {self.prior}\n"
                 + "\n\n".join(snapshots) + f"\n{advice}")
         policy = _POLICY if not self.companions else (
             _POLICY.replace("the exact existing file", "the exact existing files")
             .replace("apply_text_patch call", "apply_text_patches call covering the complete authorized file set")
         )
+        if self.source_bytes > _FULL_SOURCE:
+            policy += " Quote old_text verbatim from within one supplied excerpt; do not edit omitted text."
         if len(task.encode("utf-8")) + len(policy) > _MAX_REQUEST:
             return None
         return [{"role": "system", "content": policy}, {"role": "user", "content": task}]
+
+    def candidates(self, response, resolve, *, retry=False, diagnostic=""):
+        """Check exact, disjoint old-text spans on the original revision before dispatch."""
+        calls = (response.get("message") or {}).get("tool_calls") or []
+        function = calls[0].get("function") if len(calls) == 1 and isinstance(calls[0], dict) else None
+        if not isinstance(function, dict) or function.get("name") != self.tool:
+            raise ValueError("Expected one native patch call for the supplied target set")
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments)
+        if not isinstance(arguments, dict):
+            raise TypeError("Patch arguments must be an object")
+        patches = arguments.get("patches") if self.companions else [arguments]
+        if not isinstance(patches, list) or not all(isinstance(item, dict) for item in patches):
+            raise ValueError("Expected patches with exact targets")
+        supplied = {resolve(item): item for item in patches}
+        excerpts = self.excerpts(retry=retry, diagnostic=diagnostic)
+        if len(supplied) != len(patches) or set(supplied) != set(excerpts):
+            raise ValueError("Patch targets differ from the verified target set")
+        result = {}
+        for path, digest, original in self.files:
+            patch = supplied[path]
+            if patch.get("expected_sha256") not in {None, "", digest}:
+                raise ValueError("Patch digest differs from the verified snapshot")
+            replacements = patch.get("replacements")
+            if not isinstance(replacements, list) or not 1 <= len(replacements) <= 64:
+                raise ValueError("Expected a bounded nonempty replacement list")
+            spans = []
+            updated = original
+            for item in replacements:
+                old = item.get("old_text") if isinstance(item, dict) else None
+                new = item.get("new_text") if isinstance(item, dict) else None
+                if (not isinstance(old, str) or not old or not isinstance(new, str) or old == new
+                        or not any(old in excerpt for excerpt in excerpts[path])
+                        or updated.count(old) != 1):
+                    raise ValueError("A replacement must quote unique unchanged original text from one supplied excerpt")
+                start = original.index(old)
+                end = start + len(old)
+                if original.find(old, start + 1) != -1:
+                    raise ValueError("A replacement quotes ambiguous text in the original snapshot")
+                if any(start < high and end > low for low, high in spans):
+                    raise ValueError("Patch replacements overlap; return disjoint replacements")
+                spans.append((start, end))
+                updated = updated.replace(old, new, 1)
+            result[path] = updated
+        return result
 
     def current(self, broker) -> bool:
         if (broker.turn_id != self.turn or broker.workspace_generation != self.generation
@@ -111,6 +214,8 @@ def bind(broker, request: str, prior: str, *, decode, exact_targets=()) -> Repai
     """Bind small edits to authorized files, with explicit full-set proof for a batch."""
     semantic = broker.task_intent.semantic
     targets = broker.transaction_explicit_file_targets
+    wider_scope = any(match[0].casefold() != "install" or "install" not in semantic.prohibited_actions
+                      for match in _WIDER_SCOPE.finditer(request))
     if (broker.access_mode != "full" or not broker.follow_up_repair_prompt or not 1 <= len(targets) <= 3
             or len(targets) > 1 and set(exact_targets) != set(targets)
             or broker.creation_targets or not request.strip() or len(request) > 600
@@ -118,8 +223,9 @@ def bind(broker, request: str, prior: str, *, decode, exact_targets=()) -> Repai
             - {"changed_files", "tests", "default_behavior_preservation"}
             or not semantic.requested_actions <= {"read", "edit", "verify"}
             or "edit" not in semantic.requested_actions
-            or semantic.prohibited_actions or semantic.scoped_prohibitions
-            or _WIDER_SCOPE.search(request)):
+            or semantic.prohibited_actions.intersection({"read", "edit", "tool_use"})
+            or any(action in {"read", "tool_use"} for action, _ in semantic.scoped_prohibitions)
+            or wider_scope):
         return None
     files = []
     originals = {}
@@ -139,7 +245,8 @@ def bind(broker, request: str, prior: str, *, decode, exact_targets=()) -> Repai
             return None
         digest = hashlib.sha256(data).hexdigest()
         existing = broker.transaction_originals.get(raw)
-        if existing is not None and existing.get("sha256") != digest:
+        if (existing is not None and existing.get("sha256") != digest
+                or broker.transaction_snapshot_hashes.get(raw, digest) != digest):
             return None
         originals[raw] = {"data": data, "mode": mode, "sha256": digest}
         files.append((path, digest, content))
@@ -147,11 +254,55 @@ def bind(broker, request: str, prior: str, *, decode, exact_targets=()) -> Repai
                               getattr(broker, "current_prompt", None))
     if snapshot.messages() is None:
         return None
+    hashes = broker.transaction_snapshot_hashes
+    added = set(originals) - hashes.keys()
+    patch_targets = [{"path": raw, "expected_sha256": original["sha256"]} for raw, original in originals.items()]
+    patch_arguments = {"patches": patch_targets} if snapshot.companions else patch_targets[0]
+    allowed = False
+    try:
+        hashes.update({raw: originals[raw]["sha256"] for raw in added})
+        allowed, _ = broker.authorize(snapshot.tool, patch_arguments)
+        if not allowed:
+            return None
+    finally:
+        if not allowed:
+            for raw in added:
+                hashes.pop(raw, None)
     for raw, original in originals.items():
         broker.transaction_originals.setdefault(raw, original)
-        broker.transaction_snapshot_hashes[raw] = original["sha256"]
         broker._focused_edit_revisions[raw] = original["sha256"]
     return snapshot
+
+
+def check_html_candidate(workspace: Path, path: Path, original: str, candidate: str, *, validate) -> None:
+    """Reject new observed HTML failures; an unavailable check does not establish behavior."""
+    from runtime.browser_evidence import workspace_graph
+    from runtime.recovery_protocol import (
+        check_inline_browser_syntax,
+        staged_repair_context,
+    )
+
+    graph = workspace_graph(workspace)
+
+    def check(content):
+        if graph is None:
+            check_inline_browser_syntax(content)
+        else:
+            validate(content, workspace=workspace, target=path, graph=graph)
+
+    try:
+        check(candidate)
+    except (SyntaxError, ValueError) as failure:
+        try:
+            check(original)
+        except (SyntaxError, ValueError) as existing:
+            if (getattr(existing, "artifact_validation_stage", None), str(existing)) == (
+                    getattr(failure, "artifact_validation_stage", None), str(failure)):
+                return
+        context = staged_repair_context(candidate, failure, path.suffix)
+        location = context["reported_location"]
+        line = f" at line {location['line']}" if location["line"] is not None else ""
+        raise ValueError(f"{path.name}{line}: {context['diagnostic']}") from failure
 
 
 def committed(broker, snapshot: RepairSnapshot) -> str | None:
