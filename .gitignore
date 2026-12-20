@@ -80,7 +80,6 @@ changelog.txt
 /qubitz_variant_profiles.json
 /run_variant_question.sh
 /requirements-ci.txt
-/AI Agent Qubitz_WX.py
 /frontend/
 /package.json
 /package-lock.json
@@ -91,7 +90,6 @@ changelog.txt
 /documentation/verification_*.md
 /documentation/developer/
 /documentation/variants_sources.txt
-/documentation/wx_variants_sources.txt
 /documentation/windows_script_launchers.md
 /documentation/*Qwen3.8-Flash-Next-125B-A6B-Q[568].md
 /variants/*Qwen3.8-Flash-Next-125B-A6B-Q[568].py
