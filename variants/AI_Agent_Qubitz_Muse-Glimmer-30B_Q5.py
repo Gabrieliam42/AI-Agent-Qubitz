@@ -221,11 +221,11 @@ _QUBITZ_VARIANT_SPEC = {'schema_version': 2,
              '076': '\n'
                     '\n'
                     'def _patch_model_identity(base: Any) -> None:\n'
-                    '    base.DEFAULT_MODEL = "unsloth/Muse-Glimmer-30B-GGUF"\n'
-                    '    base.DEFAULT_HF_GGUF_REPO_ID = "unsloth/Muse-Glimmer-30B-GGUF"\n'
-                    '    base.Q4_GGUF_MODEL_FILENAME = "Muse-Glimmer-30B-UD-Q5_K_XL.gguf"\n'
-                    '    base.DEFAULT_GGUF_MODEL_LABEL = "Muse-Glimmer-30B-UD-Q5_K_XL"\n'
-                    '    base.DEFAULT_GGUF_MODEL_FILENAME = "Muse-Glimmer-30B-UD-Q5_K_XL.gguf"\n',
+                    '    base.DEFAULT_MODEL = "unsloth/Muse-Glimmer-1.5-30B-GGUF"\n'
+                    '    base.DEFAULT_HF_GGUF_REPO_ID = "unsloth/Muse-Glimmer-1.5-30B-GGUF"\n'
+                    '    base.Q4_GGUF_MODEL_FILENAME = "Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf"\n'
+                    '    base.DEFAULT_GGUF_MODEL_LABEL = "Muse-Glimmer-1.5-30B-UD-Q5_K_XL"\n'
+                    '    base.DEFAULT_GGUF_MODEL_FILENAME = "Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf"\n',
              '077': '',
              '078': '        _patch_model_identity(self.base)\n',
              '079': '                if selected_route not in {"simple_answer", "direct_existing_entrypoint"}:\n',
@@ -847,16 +847,16 @@ _QUBITZ_VARIANT_SPEC = {'schema_version': 2,
              '255': '',
              '256': ''},
  'base': {'000': '',
-          '001': "DEFAULT_MODEL = 'unsloth/Muse-Glimmer-30B-GGUF'\n"
-                 "DEFAULT_HF_GGUF_REPO_ID = 'unsloth/Muse-Glimmer-30B-GGUF'\n"
-                 "Q4_GGUF_MODEL_FILENAME = 'Muse-Glimmer-30B-UD-Q5_K_XL.gguf'\n"
-                 "DEFAULT_GGUF_MODEL_LABEL = 'Muse-Glimmer-30B-UD-Q5_K_XL'\n"
-                 "DEFAULT_GGUF_MODEL_FILENAME = 'Muse-Glimmer-30B-UD-Q5_K_XL.gguf'\n",
+          '001': "DEFAULT_MODEL = 'unsloth/Muse-Glimmer-1.5-30B-GGUF'\n"
+                 "DEFAULT_HF_GGUF_REPO_ID = 'unsloth/Muse-Glimmer-1.5-30B-GGUF'\n"
+                 "Q4_GGUF_MODEL_FILENAME = 'Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf'\n"
+                 "DEFAULT_GGUF_MODEL_LABEL = 'Muse-Glimmer-1.5-30B-UD-Q5_K_XL'\n"
+                 "DEFAULT_GGUF_MODEL_FILENAME = 'Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf'\n",
           '002': 'DEFAULT_LLAMACPP_MODEL_READY_TIMEOUT_SECONDS = 300.0\n',
           '003': 'DEFAULT_NUM_CTX = 131072\nDEFAULT_NUM_PREDICT = 16384\n',
-          '004': '        workspace / ".cache" / "models" / "unsloth" / "Muse-Glimmer-30B-GGUF" / '
+          '004': '        workspace / ".cache" / "models" / "unsloth" / "Muse-Glimmer-1.5-30B-GGUF" / '
                  'preferred_filename,\n',
-          '005': '    local_dir = workspace / ".cache" / "models" / "unsloth" / "Muse-Glimmer-30B-GGUF"\n',
+          '005': '    local_dir = workspace / ".cache" / "models" / "unsloth" / "Muse-Glimmer-1.5-30B-GGUF"\n',
           '006': '            "Local path to the fixed GGUF model. Must point to "\n',
           '007': ''}}
 

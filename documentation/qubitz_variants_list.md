@@ -35,7 +35,7 @@ determine actual fit. See [context defaults](num_ctx_values.md) and
 - [Macaron-V1-Tall-35B-A3B.i1-Q4](AI_Agent_Qubitz_Macaron-V1-Tall-35B-A3B.i1-Q4.md)
 - [Mellum2.1-12B-A2.5B-Thinking-Q6](AI_Agent_Qubitz_Mellum2.1-12B-A2.5B-Thinking-Q6.md)
 - [MiniCPM-V-4.7-35B-A3B-Q4_1](AI_Agent_Qubitz_MiniCPM-V-4.7-35B-A3B-Q4_1.md)
-- [Muse-Glimmer-30B_Q5](AI_Agent_Qubitz_Muse-Glimmer-30B_Q5.md)
+- [Muse Glimmer 1.5 30B Q5](AI_Agent_Qubitz_Muse-Glimmer-30B_Q5.md)
 - [Nemotron-3.5-Lightning-30B-A3B-IQ4](AI_Agent_Qubitz_Nemotron-3.5-Lightning-30B-A3B-IQ4.md)
 - [Nemotron-Cascade-2-30B-A3B-IQ4](AI_Agent_Qubitz_Nemotron-Cascade-2-30B-A3B-IQ4.md)
 - [Nex-N2.5-mini-35B-A3B.i1-Q4](AI_Agent_Qubitz_Nex-N2.5-mini-35B-A3B.i1-Q4.md)
